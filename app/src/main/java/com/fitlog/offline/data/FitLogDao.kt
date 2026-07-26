@@ -64,6 +64,7 @@ interface FitLogDao {
     @Query("SELECT * FROM workouts WHERE completed=0 OR editing=1 ORDER BY editing DESC, startedAt DESC LIMIT 1") suspend fun activeWorkout(): WorkoutEntity?
     @Query("SELECT * FROM workouts WHERE id=:id") suspend fun workout(id:Long):WorkoutEntity?
     @Insert suspend fun insertWorkoutExercise(item: WorkoutExerciseEntity): Long
+    @Update suspend fun updateWorkoutExercise(item:WorkoutExerciseEntity)
     @Query("SELECT * FROM workout_exercises WHERE workoutId=:workoutId ORDER BY orderIndex") fun workoutExercises(workoutId: Long): Flow<List<WorkoutExerciseEntity>>
     @Query("SELECT * FROM workout_exercises WHERE workoutId=:workoutId ORDER BY orderIndex") suspend fun workoutExercisesOnce(workoutId: Long): List<WorkoutExerciseEntity>
     @Query("SELECT * FROM workout_exercises WHERE id=:id") suspend fun workoutExercise(id:Long):WorkoutExerciseEntity?
@@ -75,6 +76,7 @@ interface FitLogDao {
     @Delete suspend fun deleteSet(item: TrainingSetEntity)
     @Query("SELECT * FROM training_sets WHERE workoutExerciseId=:id ORDER BY setIndex") fun sets(id: Long): Flow<List<TrainingSetEntity>>
     @Query("SELECT * FROM training_sets WHERE workoutExerciseId=:id ORDER BY setIndex") suspend fun setsOnce(id: Long): List<TrainingSetEntity>
+    @Query("SELECT * FROM training_sets WHERE workoutExerciseId IN (:ids) ORDER BY workoutExerciseId,setIndex") fun setsForExercises(ids:List<Long>):Flow<List<TrainingSetEntity>>
     @Query("SELECT * FROM training_sets WHERE id=:id") suspend fun trainingSet(id:Long):TrainingSetEntity?
     @Insert suspend fun insertSetRound(item:TrainingSetRoundEntity):Long
     @Update suspend fun updateSetRound(item:TrainingSetRoundEntity)
@@ -82,6 +84,9 @@ interface FitLogDao {
     @Query("SELECT * FROM training_set_rounds WHERE trainingSetId=:setId ORDER BY roundIndex") fun setRounds(setId:Long):Flow<List<TrainingSetRoundEntity>>
     @Query("SELECT * FROM training_set_rounds WHERE trainingSetId=:setId ORDER BY roundIndex") suspend fun setRoundsOnce(setId:Long):List<TrainingSetRoundEntity>
     @Query("UPDATE training_set_rounds SET roundIndex=roundIndex-1 WHERE trainingSetId=:setId AND roundIndex>:deletedIndex") suspend fun compactRoundIndices(setId:Long,deletedIndex:Int)
+    @Query("UPDATE training_set_rounds SET roundIndex=-roundIndex WHERE trainingSetId=:setId AND roundIndex>=:fromIndex") suspend fun parkRoundIndices(setId:Long,fromIndex:Int)
+    @Query("UPDATE training_set_rounds SET roundIndex=-roundIndex+1 WHERE trainingSetId=:setId AND roundIndex<0") suspend fun restoreParkedRoundIndices(setId:Long)
+    @Query("UPDATE training_set_rounds SET roundIndex=-roundIndex-1 WHERE trainingSetId=:setId AND roundIndex<0") suspend fun compactParkedRoundIndices(setId:Long)
     @Query("SELECT w.dateEpochDay,COALESCE(r.weightKg,s.weightKg) weightKg,COALESCE(r.reps,s.reps) reps,s.rir,s.rpe FROM training_sets s LEFT JOIN training_set_rounds r ON r.trainingSetId=s.id JOIN workout_exercises we ON we.id=s.workoutExerciseId JOIN workouts w ON w.id=we.workoutId WHERE we.exerciseId=:exerciseId AND w.completed=1 AND s.completed=1 ORDER BY w.dateEpochDay DESC,s.setIndex DESC,COALESCE(r.roundIndex,1) DESC LIMIT 1") suspend fun lastPerformance(exerciseId:String):LastExercisePerformance?
     @Query("""
         SELECT w.dateEpochDay AS dateEpochDay,
@@ -155,15 +160,19 @@ interface FitLogDao {
     @Query("SELECT * FROM recovery_records ORDER BY dateEpochDay DESC") fun recoveryRecords(): Flow<List<RecoveryRecordEntity>>
 
     @Insert suspend fun insertTrainingTemplate(item: TrainingTemplateEntity): Long
-    @Query("SELECT * FROM training_templates ORDER BY name") fun trainingTemplates(): Flow<List<TrainingTemplateEntity>>
-    @Query("SELECT * FROM training_templates ORDER BY name") suspend fun trainingTemplatesOnce(): List<TrainingTemplateEntity>
+    @Query("SELECT * FROM training_templates WHERE deleted=0 ORDER BY name") fun trainingTemplates(): Flow<List<TrainingTemplateEntity>>
+    @Query("SELECT * FROM training_templates WHERE deleted=0 ORDER BY name") suspend fun trainingTemplatesOnce(): List<TrainingTemplateEntity>
+    @Query("SELECT * FROM training_templates ORDER BY name") suspend fun allTrainingTemplatesOnce(): List<TrainingTemplateEntity>
     @Delete suspend fun deleteTrainingTemplate(item: TrainingTemplateEntity)
+    @Query("UPDATE training_templates SET deleted=:deleted WHERE id=:id") suspend fun setTrainingTemplateDeleted(id:Long,deleted:Boolean)
     @Update suspend fun updateTrainingTemplate(item:TrainingTemplateEntity)
     @Query("SELECT * FROM training_templates WHERE id=:id") suspend fun trainingTemplate(id:Long):TrainingTemplateEntity?
     @Insert suspend fun insertMealTemplate(item: MealTemplateEntity): Long
-    @Query("SELECT * FROM meal_templates ORDER BY name") fun mealTemplates(): Flow<List<MealTemplateEntity>>
-    @Query("SELECT * FROM meal_templates ORDER BY name") suspend fun mealTemplatesOnce():List<MealTemplateEntity>
+    @Query("SELECT * FROM meal_templates WHERE deleted=0 ORDER BY name") fun mealTemplates(): Flow<List<MealTemplateEntity>>
+    @Query("SELECT * FROM meal_templates WHERE deleted=0 ORDER BY name") suspend fun mealTemplatesOnce():List<MealTemplateEntity>
+    @Query("SELECT * FROM meal_templates ORDER BY name") suspend fun allMealTemplatesOnce():List<MealTemplateEntity>
     @Delete suspend fun deleteMealTemplate(item: MealTemplateEntity)
+    @Query("UPDATE meal_templates SET deleted=:deleted WHERE id=:id") suspend fun setMealTemplateDeleted(id:Long,deleted:Boolean)
     @Update suspend fun updateMealTemplate(item:MealTemplateEntity)
     @Query("SELECT * FROM meal_templates WHERE id=:id") suspend fun mealTemplate(id:Long):MealTemplateEntity?
     @Query("DELETE FROM training_template_exercises WHERE templateId=:id") suspend fun clearTrainingTemplateItems(id:Long)
@@ -220,6 +229,8 @@ interface FitLogDao {
     @Insert suspend fun insertLookupOption(item:LookupOptionEntity):Long
     @Insert suspend fun insertLookupOptions(items:List<LookupOptionEntity>)
     @Update suspend fun updateLookupOption(item:LookupOptionEntity)
+    @Query("SELECT * FROM seed_markers WHERE `key`=:key") suspend fun seedMarker(key:String):SeedMarkerEntity?
+    @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun upsertSeedMarker(item:SeedMarkerEntity)
     @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun upsertTrainingSummary(item:DailyTrainingSummaryEntity)
     @Insert(onConflict=OnConflictStrategy.REPLACE) suspend fun upsertNutritionSummary(item:DailyNutritionSummaryEntity)
     @Query("SELECT * FROM daily_training_summaries WHERE dateEpochDay BETWEEN :from AND :to ORDER BY dateEpochDay") fun trainingSummaries(from:Long,to:Long):Flow<List<DailyTrainingSummaryEntity>>

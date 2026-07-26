@@ -43,4 +43,14 @@ object Migrations {
         db.execSQL("DELETE FROM `training_templates` WHERE `builtIn`=1")
         db.execSQL("DELETE FROM `meal_templates` WHERE `builtIn`=1")
     }}
+    val MIGRATION_6_7=object:Migration(6,7){override fun migrate(db:SupportSQLiteDatabase){
+        db.execSQL("ALTER TABLE `workout_exercises` ADD COLUMN `supersetGroupId` TEXT")
+        db.execSQL("ALTER TABLE `training_sets` ADD COLUMN `groupTimeSeconds` INTEGER")
+        db.execSQL("ALTER TABLE `training_templates` ADD COLUMN `deleted` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `meal_templates` ADD COLUMN `deleted` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `training_template_exercises` ADD COLUMN `supersetGroupId` TEXT")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `seed_markers` (`key` TEXT NOT NULL, `initialized` INTEGER NOT NULL, PRIMARY KEY(`key`))")
+        // 已有安装视为完成过首次播种，升级后不会把用户删掉的默认模板重新补回。
+        db.execSQL("INSERT OR REPLACE INTO `seed_markers` (`key`,`initialized`) VALUES ('training_templates',1),('meal_templates',1)")
+    }}
 }

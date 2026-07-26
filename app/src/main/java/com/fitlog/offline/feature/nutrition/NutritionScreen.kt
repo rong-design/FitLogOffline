@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class,androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.fitlog.offline.feature.nutrition
 
@@ -15,12 +15,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fitlog.offline.FitLogApplication
 import com.fitlog.offline.data.*
+import com.fitlog.offline.domain.InteractionThresholds
 import com.fitlog.offline.domain.Nutrition
 import com.fitlog.offline.domain.NutritionCalculations
 import com.fitlog.offline.domain.UnitConversions
@@ -42,11 +47,38 @@ import java.time.YearMonth
 
 private val meals=listOf("早餐","上午加餐","午餐","下午加餐","晚餐","夜间加餐","未分类")
 private data class CopyRequest(val sourceDay:Long,val targetDay:Long,val meal:String?=null)
+private data class NutritionUndoEntry(val undo:suspend ()->Unit,val redo:suspend ()->Unit)
+private class NutritionUndoHistory {
+    private val undoStack=mutableListOf<NutritionUndoEntry>();private val redoStack=mutableListOf<NutritionUndoEntry>()
+    var undoCount by mutableIntStateOf(0);private set;var redoCount by mutableIntStateOf(0);private set
+    fun record(entry:NutritionUndoEntry){undoStack+=entry;redoStack.clear();sync()}
+    suspend fun undo(){undoStack.removeLastOrNull()?.let{it.undo();redoStack+=it};sync()}
+    suspend fun redo(){redoStack.removeLastOrNull()?.let{it.redo();undoStack+=it};sync()}
+    private fun sync(){undoCount=undoStack.size;redoCount=redoStack.size}
+}
+@Composable private fun NutritionUndoActions(history:NutritionUndoHistory,scope:kotlinx.coroutines.CoroutineScope){
+    IconButton({scope.launch{history.undo()}},enabled=history.undoCount>0){Icon(Icons.AutoMirrored.Filled.Undo,"撤销")}
+    IconButton({scope.launch{history.redo()}},enabled=history.redoCount>0){Icon(Icons.AutoMirrored.Filled.Redo,"反撤销")}
+}
 
 @Composable fun NutritionFeature(app:FitLogApplication){
-    val repo=remember{FitLogRepository(app.database)};val settings by remember{SettingsRepository(app).settings}.collectAsStateWithLifecycle(UserSettings());val scope=rememberCoroutineScope();val today=LocalDate.now().toEpochDay();var day by remember{mutableLongStateOf(today)};val entries by repo.dao.foodEntries(day).collectAsStateWithLifecycle(emptyList());val total by repo.dao.nutritionTotal(day).collectAsStateWithLifecycle(NutritionTotal(0.0,0.0,0.0,0.0,0.0));val mealOptions by repo.dao.lookupOptions(LookupTypes.MEAL).collectAsStateWithLifecycle(emptyList());val mealNames=(mealOptions.map{it.name}+entries.map{it.meal}).distinct();val expandedMeals=remember(day){mutableStateMapOf<String,Boolean>()};var addMeal by remember{mutableStateOf<String?>(null)};var manage by remember{mutableStateOf(false)};var manageMeals by remember{mutableStateOf(false)};var copyRequest by remember{mutableStateOf<CopyRequest?>(null)};var calendar by remember{mutableStateOf(false)};var templates by remember{mutableStateOf(false)};var templateName by remember{mutableStateOf<String?>(null)};var editing by remember{mutableStateOf<FoodEntryEntity?>(null)};val snack=remember{SnackbarHostState()}
-    Scaffold(snackbarHost={SnackbarHost(snack)}){pad->LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(bottom=24.dp)){
-        item{Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){Text("饮食",style=MaterialTheme.typography.headlineMedium,modifier=Modifier.weight(1f));IconButton({manageMeals=true}){Icon(Icons.Default.Settings,"管理餐次")};IconButton({manage=true}){Icon(Icons.AutoMirrored.Filled.List,"食材库")};IconButton({templates=true}){Icon(Icons.Default.ContentCopy,"饮食模板")}}}
+    val repo=remember{FitLogRepository(app.database)};val settings by remember{SettingsRepository(app).settings}.collectAsStateWithLifecycle(UserSettings());val scope=rememberCoroutineScope();val today=LocalDate.now().toEpochDay();var day by remember{mutableLongStateOf(today)};val entries by repo.dao.foodEntries(day).collectAsStateWithLifecycle(emptyList());val total by repo.dao.nutritionTotal(day).collectAsStateWithLifecycle(NutritionTotal(0.0,0.0,0.0,0.0,0.0));val mealOptions by repo.dao.lookupOptions(LookupTypes.MEAL).collectAsStateWithLifecycle(emptyList());val mealNames=(mealOptions.map{it.name}+entries.map{it.meal}).distinct();val expandedMeals=remember(day){mutableStateMapOf<String,Boolean>()};var addMeal by remember{mutableStateOf<String?>(null)};var manage by remember{mutableStateOf(false)};var manageMeals by remember{mutableStateOf(false)};var copyRequest by remember{mutableStateOf<CopyRequest?>(null)};var calendar by remember{mutableStateOf(false)};var templates by remember{mutableStateOf(false)};var templateName by remember{mutableStateOf<String?>(null)};var editing by remember{mutableStateOf<FoodEntryEntity?>(null)};val snack=remember{SnackbarHostState()};val undoHistory=remember{NutritionUndoHistory()}
+    Scaffold(
+        topBar={
+            TopAppBar(
+                title={Text("饮食")},
+                actions={
+                    NutritionUndoActions(undoHistory,scope)
+                    IconButton({manageMeals=true}){Icon(Icons.Default.Settings,"管理餐次")}
+                    IconButton({manage=true}){Icon(Icons.AutoMirrored.Filled.List,"食材库")}
+                    IconButton({templates=true}){Icon(Icons.Default.ContentCopy,"饮食模板")}
+                },
+                windowInsets=WindowInsets(0,0,0,0)
+            )
+        },
+        snackbarHost={SnackbarHost(snack)},
+        contentWindowInsets=WindowInsets(0,0,0,0)
+    ){pad->LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(bottom=24.dp)){
         item{Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){IconButton({day--}){Icon(Icons.Default.ChevronLeft,"前一天")};TextButton({calendar=true}){Text(LocalDate.ofEpochDay(day).toString(),style=MaterialTheme.typography.titleLarge)};IconButton({day++}){Icon(Icons.Default.ChevronRight,"后一天")}}}
         item{Card(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp)){Column(Modifier.padding(horizontal=12.dp,vertical=10.dp)){Row(verticalAlignment=Alignment.CenterVertically){Text("${UnitConversions.energyFromKcal(total.kcal,settings.energyUnit).toInt()} ${settings.energyUnit}",style=MaterialTheme.typography.titleLarge,color=MaterialTheme.colorScheme.primary,modifier=Modifier.weight(1f));Text("能量目标 ${UnitConversions.energyFromKcal(settings.calorieGoal.toDouble(),settings.energyUnit).toInt()} ${settings.energyUnit}",style=MaterialTheme.typography.labelMedium)};Text("蛋白 ${total.protein.toInt()}g · 碳水 ${total.carbs.toInt()}g · 脂肪 ${total.fat.toInt()}g · 纤维 ${total.fiber.toInt()}g",style=MaterialTheme.typography.bodyMedium);Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){if(day==today)TextButton({copyRequest=CopyRequest(day-1,day)}){Text("复制前一天")}else TextButton({copyRequest=CopyRequest(day,today)}){Text("复制这天到今天")};TextButton({templateName=""},enabled=entries.isNotEmpty()){Text("保存模板")}}}}}
         mealNames.forEach{meal->
@@ -63,17 +95,21 @@ private data class CopyRequest(val sourceDay:Long,val targetDay:Long,val meal:St
             }
             if(expanded)stickyHeader(key="h-$meal"){header()}else item(key="h-$meal"){header()}
             if(expanded)items(group,key={it.id}){e->
-                fun remove(){scope.launch(Dispatchers.IO){repo.deleteFoodEntry(e);withContext(Dispatchers.Main){if(snack.showSnackbar("已删除 ${e.foodNameSnapshot}","撤销")==SnackbarResult.ActionPerformed)withContext(Dispatchers.IO){repo.dao.insertFoodEntry(e.copy(id=0));repo.recomputeNutritionSummary(day)}}}}
-                val dismiss=rememberSwipeToDismissBoxState(confirmValueChange={value->if(value!=SwipeToDismissBoxValue.Settled)remove();true})
-                SwipeToDismissBox(state=dismiss,backgroundContent={Box(Modifier.fillMaxSize().padding(12.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"滑动删除食材",tint=MaterialTheme.colorScheme.error)}},content={ListItem(headlineContent={Text(e.foodNameSnapshot)},supportingContent={Text("${e.stateSnapshot} · ${UnitConversions.energyFromKcal(e.actualKcal,settings.energyUnit).toInt()} ${settings.energyUnit} · 蛋白 ${"%.1f".format(e.actualProtein)}g")},modifier=Modifier.clickable{editing=e},trailingContent={Row(verticalAlignment=Alignment.CenterVertically){InlineFoodGrams(e,settings.foodUnit,repo);IconButton({remove()}){Icon(Icons.Default.Delete,"删除")}}})})
+                fun remove(){scope.launch{repo.deleteFoodEntry(e);undoHistory.record(NutritionUndoEntry({repo.dao.insertFoodEntry(e);repo.recomputeNutritionSummary(e.dateEpochDay)},{repo.deleteFoodEntry(e)}))}}
+                val screenWidthPx=with(LocalDensity.current){LocalConfiguration.current.screenWidthDp.dp.toPx()}
+                val dismiss=rememberSwipeToDismissBoxState(
+                    confirmValueChange={value->if(value==SwipeToDismissBoxValue.EndToStart)remove();false},
+                    positionalThreshold={InteractionThresholds.destructiveSwipe(screenWidthPx)}
+                )
+                SwipeToDismissBox(state=dismiss,enableDismissFromStartToEnd=false,backgroundContent={Box(Modifier.fillMaxSize().padding(12.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"左滑超过三分之二删除食材",tint=MaterialTheme.colorScheme.error)}},content={ListItem(headlineContent={Text(e.foodNameSnapshot)},supportingContent={Text("${e.stateSnapshot} · ${UnitConversions.energyFromKcal(e.actualKcal,settings.energyUnit).toInt()} ${settings.energyUnit} · 蛋白 ${"%.1f".format(e.actualProtein)}g")},modifier=Modifier.clickable{editing=e},trailingContent={Row(verticalAlignment=Alignment.CenterVertically){InlineFoodGrams(e,settings.foodUnit,repo);IconButton({remove()}){Icon(Icons.Default.Delete,"删除")}}})})
             }
         }
     }}
     addMeal?.let{meal->FoodPicker(repo,meal,{addMeal=null}){food->scope.launch{withContext(Dispatchers.IO){repo.addFood(day,meal,food,food.defaultGrams)};snack.showSnackbar("已添加 ${food.name}")}}}
     if(manage)FoodManager(repo){manage=false}
     if(manageMeals)MealCategoryManager(repo){manageMeals=false}
-    if(templates)MealTemplateManager(repo,{templates=false}){id->scope.launch{withContext(Dispatchers.IO){repo.applyMealTemplate(id,day,CopyMode.APPEND)};templates=false}}
-    copyRequest?.let{request->CopyModeDialog(onClose={copyRequest=null}){mode->scope.launch{val undo=withContext(Dispatchers.IO){if(request.meal==null)repo.copyFoodDay(request.sourceDay,request.targetDay,mode) else repo.copyFoodMeal(request.sourceDay,request.targetDay,request.meal,mode)};copyRequest=null;if(undo!=null&&snack.showSnackbar("已覆盖目标${request.meal?:"全天"}饮食","撤销",duration=SnackbarDuration.Short)==SnackbarResult.ActionPerformed)withContext(Dispatchers.IO){repo.undoFoodCopy(undo)};if(request.targetDay==today)day=today}}}
+    if(templates)MealTemplateManager(repo,undoHistory,{scope.launch{app.restoreDefaultTemplates()}},{templates=false}){id->scope.launch{withContext(Dispatchers.IO){repo.applyMealTemplate(id,day,CopyMode.APPEND)};templates=false}}
+    copyRequest?.let{request->CopyModeDialog(onClose={copyRequest=null}){mode->scope.launch{val undo=withContext(Dispatchers.IO){if(request.meal==null)repo.copyFoodDay(request.sourceDay,request.targetDay,mode) else repo.copyFoodMeal(request.sourceDay,request.targetDay,request.meal,mode)};copyRequest=null;if(undo!=null)undoHistory.record(NutritionUndoEntry({repo.undoFoodCopy(undo)},{if(request.meal==null)repo.copyFoodDay(request.sourceDay,request.targetDay,mode)else repo.copyFoodMeal(request.sourceDay,request.targetDay,request.meal,mode)}));if(request.targetDay==today)day=today}}}
     if(calendar)NutritionCalendarDialog(repo.dao,day,settings.calorieGoal,onClose={calendar=false}){day=it;calendar=false}
     templateName?.let{name->AlertDialog(onDismissRequest={templateName=null},title={Text("保存饮食模板")},text={OutlinedTextField(name,{templateName=it},label={Text("模板名称")})},confirmButton={TextButton({scope.launch{withContext(Dispatchers.IO){repo.saveDayAsMealTemplate(day,templateName!!)};templateName=null}}){Text("保存")}},dismissButton={TextButton({templateName=null}){Text("取消")}})}
     editing?.let{FoodEntryEditor(it,settings.foodUnit,mealNames,{editing=null}){updated->scope.launch{withContext(Dispatchers.IO){repo.dao.updateFoodEntry(updated);repo.recomputeNutritionSummary(updated.dateEpochDay)};editing=null}}}
@@ -253,11 +289,10 @@ private data class CopyRequest(val sourceDay:Long,val targetDay:Long,val meal:St
 }
 @Composable private fun NutrientField(value:String,set:(String)->Unit,label:String){OutlinedTextField(value,{set(it.filter{c->c.isDigit()||c=='.'})},label={Text(label)},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth())}
 
-@Composable private fun MealTemplateManager(repo:FitLogRepository,onClose:()->Unit,onApply:(Long)->Unit){
+@Composable private fun MealTemplateManager(repo:FitLogRepository,undoHistory:NutritionUndoHistory,onRestoreDefaults:()->Unit,onClose:()->Unit,onApply:(Long)->Unit){
     val templates by repo.dao.mealTemplates().collectAsStateWithLifecycle(emptyList());val scope=rememberCoroutineScope();var edit by remember{mutableStateOf<MealTemplateEntity?>(null)}
-    AlertDialog(onDismissRequest=onClose,title={Text("饮食模板")},confirmButton={TextButton(onClose){Text("关闭")}},text={
-        if(templates.isEmpty())Box(Modifier.height(120.dp),contentAlignment=Alignment.Center){Text("先从某天饮食保存模板")}
-        else LazyColumn(Modifier.heightIn(max=460.dp)){items(templates,key={it.id}){t->ListItem(headlineContent={Text(t.name)},modifier=Modifier.clickable{onApply(t.id)},trailingContent={Row{IconButton({edit=t}){Icon(Icons.Default.Edit,"编辑")};IconButton({scope.launch(Dispatchers.IO){repo.duplicateMealTemplate(t.id)}}){Icon(Icons.Default.ContentCopy,"复制")};IconButton({scope.launch(Dispatchers.IO){repo.dao.deleteMealTemplate(t)}}){Icon(Icons.Default.Delete,"删除")}}})}}
+    AlertDialog(onDismissRequest=onClose,title={Row(verticalAlignment=Alignment.CenterVertically){Text("饮食模板",Modifier.weight(1f));NutritionUndoActions(undoHistory,scope)}},confirmButton={TextButton(onClose){Text("关闭")}},text={
+        LazyColumn(Modifier.heightIn(max=460.dp)){item{TextButton(onRestoreDefaults){Icon(Icons.Default.Restore,null);Text("恢复默认模板")}};if(templates.isEmpty())item{Box(Modifier.fillMaxWidth().height(120.dp),contentAlignment=Alignment.Center){Text("先从某天饮食保存模板")}} else items(templates,key={it.id}){t->ListItem(headlineContent={Text(t.name)},modifier=Modifier.clickable{onApply(t.id)},trailingContent={Row{IconButton({edit=t}){Icon(Icons.Default.Edit,"编辑")};IconButton({scope.launch(Dispatchers.IO){repo.duplicateMealTemplate(t.id)}}){Icon(Icons.Default.ContentCopy,"复制")};IconButton({scope.launch{repo.dao.setMealTemplateDeleted(t.id,true);undoHistory.record(NutritionUndoEntry({repo.dao.setMealTemplateDeleted(t.id,false)},{repo.dao.setMealTemplateDeleted(t.id,true)}))}}){Icon(Icons.Default.Delete,"删除")}}})}}
     })
     edit?.let{MealTemplateContentEditor(it,repo){edit=null}}
 }

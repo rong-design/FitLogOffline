@@ -43,7 +43,7 @@ class BackupManager(
 ) {
     companion object {
         const val CURRENT_FORMAT_VERSION = 2
-        const val CURRENT_SCHEMA_VERSION = 6
+        const val CURRENT_SCHEMA_VERSION = 7
 
         val DATA_TABLES = listOf(
             "exercises",

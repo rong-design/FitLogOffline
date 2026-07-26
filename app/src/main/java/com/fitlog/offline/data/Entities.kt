@@ -37,13 +37,13 @@ data class WorkoutEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
 
 @Entity(tableName = "workout_exercises", foreignKeys = [ForeignKey(entity = WorkoutEntity::class, parentColumns = ["id"], childColumns = ["workoutId"], onDelete = ForeignKey.CASCADE)], indices = [Index("workoutId"), Index("exerciseId")])
 data class WorkoutExerciseEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val workoutId: Long, val exerciseId: String?, val orderIndex: Int,
-    val exerciseNameSnapshot: String, val muscleSnapshot: String, val recordTypeSnapshot: String)
+    val exerciseNameSnapshot: String, val muscleSnapshot: String, val recordTypeSnapshot: String, val supersetGroupId: String? = null)
 
 @Entity(tableName = "training_sets", foreignKeys = [ForeignKey(entity = WorkoutExerciseEntity::class, parentColumns = ["id"], childColumns = ["workoutExerciseId"], onDelete = ForeignKey.CASCADE)], indices = [Index("workoutExerciseId")])
 data class TrainingSetEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val workoutExerciseId: Long, val setIndex: Int, val setType: String = "正式组",
     val weightKg: Double? = null, val reps: Int? = null, val leftReps: Int? = null, val rightReps: Int? = null, val rir: Double? = null, val rpe: Double? = null,
     val completed: Boolean = false, val perSideWeight: Boolean = false, val separateSides: Boolean = false, val belt: Boolean = false, val protectiveGear: Boolean = false,
-    val restSeconds: Int = 90, val startedAt: Long? = null, val completedAt: Long? = null, val bodyweightSnapshotKg: Double? = null, val extraLoadKg: Double? = null, val assistanceKg: Double? = null, val notes: String = "")
+    val restSeconds: Int = 0, val groupTimeSeconds: Int? = null, val startedAt: Long? = null, val completedAt: Long? = null, val bodyweightSnapshotKg: Double? = null, val extraLoadKg: Double? = null, val assistanceKg: Double? = null, val notes: String = "")
 
 @Entity(
     tableName = "training_set_rounds",
@@ -91,14 +91,17 @@ data class RecoveryRecordEntity(@PrimaryKey(autoGenerate = true) val id: Long = 
     val sleepQuality: Int? = null, val fatigue: Int? = null, val soreness: Int? = null, val stress: Int? = null, val restingHeartRate: Int? = null, val notes: String = "")
 
 @Entity(tableName = "training_templates")
-data class TrainingTemplateEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val bodyParts: String, val payload: String, val notes: String = "", val builtIn: Boolean = false)
+data class TrainingTemplateEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val bodyParts: String, val payload: String, val notes: String = "", val builtIn: Boolean = false, val deleted: Boolean = false)
 
 @Entity(tableName = "meal_templates")
-data class MealTemplateEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val payload: String, val notes: String = "", val builtIn: Boolean = false)
+data class MealTemplateEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val payload: String, val notes: String = "", val builtIn: Boolean = false, val deleted: Boolean = false)
 
 @Entity(tableName = "training_template_exercises", foreignKeys = [ForeignKey(entity = TrainingTemplateEntity::class, parentColumns = ["id"], childColumns = ["templateId"], onDelete = ForeignKey.CASCADE)], indices = [Index("templateId"), Index("exerciseId")])
 data class TrainingTemplateExerciseEntity(@PrimaryKey(autoGenerate = true) val id:Long=0,val templateId:Long,val exerciseId:String?,val orderIndex:Int,
-    val exerciseNameSnapshot:String,val muscleSnapshot:String,val recordTypeSnapshot:String,val defaultSets:Int=3,val defaultWeightKg:Double?=null,val defaultReps:Int?=null,val defaultRir:Double?=2.0,val notes:String="")
+    val exerciseNameSnapshot:String,val muscleSnapshot:String,val recordTypeSnapshot:String,val defaultSets:Int=3,val defaultWeightKg:Double?=null,val defaultReps:Int?=null,val defaultRir:Double?=2.0,val notes:String="",val supersetGroupId:String?=null)
+
+@Entity(tableName = "seed_markers")
+data class SeedMarkerEntity(@PrimaryKey val key:String,val initialized:Boolean=true)
 
 @Entity(tableName = "meal_template_items", foreignKeys = [ForeignKey(entity = MealTemplateEntity::class, parentColumns = ["id"], childColumns = ["templateId"], onDelete = ForeignKey.CASCADE)], indices = [Index("templateId"), Index("foodId")])
 data class MealTemplateItemEntity(@PrimaryKey(autoGenerate = true) val id:Long=0,val templateId:Long,val foodId:String?,val meal:String,val orderIndex:Int,

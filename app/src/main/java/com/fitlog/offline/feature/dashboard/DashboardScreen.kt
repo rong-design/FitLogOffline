@@ -46,22 +46,76 @@ fun DashboardFeature(app:FitLogApplication,onTraining:()->Unit,onFood:()->Unit,o
                 val workoutExercises=dao.allWorkoutExercises().filter{we->todayWorkouts.any{it.id==we.workoutId}}
                 val sets=dao.allSets().filter{s->workoutExercises.any{it.id==s.workoutExerciseId}}
                 val rounds=dao.allSetRounds().groupBy{it.trainingSetId}
+                val detailRows=TrainingRecordRows.build(todayWorkouts,workoutExercises,sets,rounds.values.flatten())
                 val workoutDigests=todayWorkouts.map{workout->
-                    val workoutSets=sets.filter{s->workoutExercises.any{it.id==s.workoutExerciseId&&it.workoutId==workout.id}}
+                    val exerciseRows=workoutExercises.filter{it.workoutId==workout.id}.sortedWith(compareBy({it.orderIndex},{it.id}))
+                    val exerciseIds=exerciseRows.mapTo(mutableSetOf()){it.id}
+                    val workoutSets=sets.filter{it.workoutExerciseId in exerciseIds}
                     val timingEnd=workout.endedAt?:System.currentTimeMillis()
+                    val consumed=mutableSetOf<Long>()
+                    val unitGroups=buildList{
+                        exerciseRows.forEach{exercise->
+                            if(exercise.id in consumed)return@forEach
+                            val members=exercise.supersetGroupId?.let{groupId->exerciseRows.filter{it.supersetGroupId==groupId}}?.takeIf{it.size>1}?:listOf(exercise)
+                            add(members)
+                            consumed+=members.map{it.id}
+                        }
+                    }
+                    val trainingUnits=unitGroups.map{members->
+                        val memberIds=members.mapTo(mutableSetOf()){it.id}
+                        val unitRows=detailRows.filter{it.workoutId==workout.id&&it.workoutExerciseId in memberIds}
+                        val isSuperset=members.size>1
+                        if(isSuperset) {
+                            val indices=unitRows.map{it.setIndex}.distinct().sorted()
+                            TodayTrainingUnitDigest(
+                                title="${members.joinToString("+"){it.exerciseNameSnapshot}}(超级组)",
+                                rounds=indices.map{setIndex->
+                                    val setRows=unitRows.filter{it.setIndex==setIndex}
+                                    TodayTrainingRoundDigest(
+                                        label="第${setIndex}组",
+                                        entries=members.map{member->
+                                            val row=setRows.firstOrNull{it.workoutExerciseId==member.id}
+                                            if(member.recordTypeSnapshot=="自重×次数")"${member.exerciseNameSnapshot} · 自重 · ${row?.reps?.toString()?:"未记录"}次"
+                                            else "${member.exerciseNameSnapshot} · ${row?.performanceText(false)?:"未记录"}"
+                                        },
+                                        groupTime=if(settings.summaryIncludeGroupTime)setRows.firstOrNull{it.groupTimeSeconds!=null}?.groupTimeSeconds.groupTimeText()else null
+                                    )
+                                }
+                            )
+                        }else{
+                            val member=members.single()
+                            val memberRows=unitRows.sortedWith(compareBy({it.setIndex},{it.roundIndex}))
+                            TodayTrainingUnitDigest(
+                                title=member.exerciseNameSnapshot,
+                                rounds=memberRows.map{row->
+                                    val roundCount=memberRows.count{it.setId==row.setId}
+                                    TodayTrainingRoundDigest(
+                                        label=buildString{append("第${row.setIndex}组");if(roundCount>1)append("·第${row.roundIndex}轮")},
+                                        entries=listOf("${row.setType} · ${row.performanceText(member.recordTypeSnapshot=="自重×次数")}"),
+                                        groupTime=if(settings.summaryIncludeGroupTime&&row.roundIndex==1)row.groupTimeSeconds.groupTimeText()else null
+                                    )
+                                }
+                            )
+                        }
+                    }
                     TodayWorkoutDigest(
                         name=workout.name,bodyParts=workout.bodyParts,
-                        exercises=workoutExercises.filter{it.workoutId==workout.id}.map{we->
+                        exercises=exerciseRows.map{we->
                             val repsOnly=we.recordTypeSnapshot=="自重×次数"
-                            TodayExerciseDigest(we.exerciseNameSnapshot,sets.filter{it.workoutExerciseId==we.id}.map{set->
-                                val roundRows=rounds[set.id].orEmpty()
-                                if(roundRows.isNotEmpty())"${set.setType} ${roundRows.joinToString(" → "){r->if(repsOnly)"${r.reps?:"—"}次" else "${r.weightKg?:"—"}kg×${r.reps?:"—"}"}}"
-                                else if(repsOnly)"${set.setType} ${set.reps?:"—"}次"
-                                else "${set.setType} ${set.weightKg?:"—"}kg×${set.reps?:"—"}"
+                            val rows=detailRows.filter{it.workoutId==workout.id&&it.workoutExerciseId==we.id}
+                            TodayExerciseDigest(we.exerciseNameSnapshot,rows.map{row->
+                                val roundCount=rows.count{it.setId==row.setId}
+                                buildString {
+                                    append("第${row.setIndex}组")
+                                    if(roundCount>1)append(" 第${row.roundIndex}轮")
+                                    append(" · ${row.setType} · ${row.performanceText(repsOnly)}")
+                                    if(settings.summaryIncludeGroupTime&&row.roundIndex==1&&(row.supersetGroupId==null||row.groupTimeSeconds!=null))append(" · 组时间 ${row.groupTimeSeconds.groupTimeText()}")
+                                }
                             })
                         },
                         totalDurationMinutes=((timingEnd-workout.startedAt)/1000L).coerceAtLeast(0)/60,
-                        formalDurationMinutes=TrainingCalculations.formalDurationSeconds(workout.copy(endedAt=timingEnd),workoutSets)?.div(60)
+                        formalDurationMinutes=TrainingCalculations.formalDurationSeconds(workout.copy(endedAt=timingEnd),workoutSets)?.div(60),
+                        trainingUnits=trainingUnits
                     )
                 }
                 val analysis=if(settings.summaryIncludeAnalysis) {
@@ -84,7 +138,8 @@ fun DashboardFeature(app:FitLogApplication,onTraining:()->Unit,onFood:()->Unit,o
                     latestBody?.let{"${UnitConversions.oneDecimal(UnitConversions.weightFromKg(it.weightKg,settings.weightUnit))} ${settings.weightUnit}"},
                     workoutDigests,
                     foodEntries.map{TodayFoodDigest(it.meal,it.foodNameSnapshot,"${UnitConversions.oneDecimal(UnitConversions.foodFromGrams(it.grams,settings.foodUnit))} ${settings.foodUnit}")},
-                    analysis
+                    analysis,
+                    settings.summaryIncludeGroupTime
                 )
             }
             (app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)

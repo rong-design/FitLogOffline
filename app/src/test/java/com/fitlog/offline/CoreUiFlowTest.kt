@@ -3,6 +3,7 @@ package com.fitlog.offline
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.fitlog.offline.data.LookupTypes
+import com.fitlog.offline.settings.SettingsRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
@@ -28,6 +29,8 @@ class CoreUiFlowTest {
                 clearWorkouts();clearFoodEntries();clearBodyRecords();clearRecoveryRecords();clearPhotos()
                 clearCustomExercises();clearCustomFoods();resetBuiltInExercises();resetBuiltInFoods()
                 clearTrainingSummaries();clearNutritionSummaries()
+                val parts=lookupOptionsOnce(LookupTypes.TRAINING_PART)
+                if(parts.none{!it.deleted}&&parts.isNotEmpty())updateLookupOption(parts.first().copy(deleted=false))
             }
         }
         ui.waitForIdle()
@@ -38,12 +41,15 @@ class CoreUiFlowTest {
 
         ui.onNodeWithContentDescription("训练",useUnmergedTree=true).performClick()
         ui.onNodeWithContentDescription("开始空白训练").performClick()
+        ui.waitUntil(30_000){ui.onAllNodesWithText("训练部位（可多选）",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
         val dao=(ui.activity.application as FitLogApplication).database.dao()
-        val workoutPart=runBlocking{dao.lookupOptionsOnce(LookupTypes.TRAINING_PART).first().name}
-        ui.waitUntil(15_000){ui.onAllNodesWithTag("workout-part-$workoutPart",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
+        val workoutPart=runBlocking{dao.lookupOptionsOnce(LookupTypes.TRAINING_PART).first{!it.deleted}.name}
+        ui.waitUntil(30_000){ui.onAllNodesWithTag("workout-part-$workoutPart",useUnmergedTree=true).fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithTag("workout-part-$workoutPart",useUnmergedTree=true).performClick()
         ui.onNodeWithText("开始").performClick()
         ui.waitUntil(15_000){ui.onAllNodesWithText("添加第一个动作开始记录").fetchSemanticsNodes().isNotEmpty()}
+        ui.onNodeWithContentDescription("撤销").assertIsDisplayed()
+        ui.onNodeWithContentDescription("反撤销").assertIsDisplayed()
         ui.onNodeWithContentDescription("添加动作").performClick()
         ui.onNodeWithTag("exercise-search").performTextInput("平板杠铃卧推")
         ui.waitUntil(15_000){ui.onAllNodesWithText("平板杠铃卧推").fetchSemanticsNodes().size>=2}
@@ -75,6 +81,12 @@ class CoreUiFlowTest {
 
         ui.onNodeWithContentDescription("首页",useUnmergedTree=true).performClick()
         ui.onNodeWithContentDescription("设置",useUnmergedTree=true).performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("包含每组的组时间"))
+        ui.onNodeWithText("包含每组的组时间").assertIsDisplayed()
+        val beforeGroupTime=runBlocking{SettingsRepository(ui.activity.applicationContext).settings.first().summaryIncludeGroupTime}
+        ui.onNodeWithTag("setting-包含每组的组时间").performClick()
+        ui.waitUntil(15_000){runBlocking{SettingsRepository(ui.activity.applicationContext).settings.first().summaryIncludeGroupTime==!beforeGroupTime}}
+        ui.onNodeWithText("保存设置").assertDoesNotExist()
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("数据与备份"))
         ui.onNodeWithText("数据与备份").assertIsDisplayed()
         ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("导出 XLSX"))
@@ -100,5 +112,21 @@ class CoreUiFlowTest {
         ui.onNodeWithText("保存").performClick()
         ui.waitUntil(15_000){ui.onAllNodesWithText("测试自定义食材").fetchSemanticsNodes().isNotEmpty()}
         ui.onNodeWithText("已删除").assertExists()
+    }
+
+    @Test fun deletedDefaultTemplateIsNotRecreatedByInitialization() {
+        val app=ui.activity.application as FitLogApplication
+        runBlocking {
+            val dao=app.database.dao()
+            val template=dao.trainingTemplatesOnce().firstOrNull{it.builtIn}?:run{app.restoreDefaultTemplates();dao.trainingTemplatesOnce().first{it.builtIn}}
+            try {
+                dao.setTrainingTemplateDeleted(template.id,true)
+                app.seed()
+                check(dao.trainingTemplatesOnce().none{it.id==template.id})
+                check(dao.allTrainingTemplatesOnce().single{it.id==template.id}.deleted)
+            } finally {
+                dao.setTrainingTemplateDeleted(template.id,false)
+            }
+        }
     }
 }
