@@ -1,0 +1,66 @@
+id	name	aliases	pinyin	initials	category	subcategory	state	unit	energyKj	protein	carbs	fat	fiber	sodiumMg	source	confidence	estimated
+fd0193	三文鱼	三文鱼	sanwenyu	s	水产	水产	生	g	870.27	20.4	0	13.4	0	59	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0373	上海青	上海青	shanghaiqing	s	蔬菜	蔬菜	生	g	75.31	1.7	2.7	0.3	1.1	65	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0661	乳清蛋白粉（熊猫酸奶味）	乳清蛋白粉	ruqingdanbaifenxiongmaosuannaiwei	r	补剂	补剂	生	g	1799.96	69	1.1	17	0		用户提供产品标签 fitlog_07-25.xlsx	中	0
+fd0662	乳清蛋白粉（熊猫原味）	乳清蛋白粉	ruqingdanbaifenxiongmaoyuanwei	r	补剂	补剂	生	g	1854.18	72	0	17	0		用户提供产品标签 fitlog_07-25.xlsx	中	0
+fd0265	全脂牛奶	全脂牛奶	quanzhiniunai	q	乳制品	乳制品	生	g	255.22	3.2	4.8	3.3	0	43	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0337	北豆腐	北豆腐	beidoufu	b	豆制品	豆制品	生	g	485.34	12.2	3.3	6.8	0.9	14	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0385	大白菜	大白菜	dabaicai	d	蔬菜	蔬菜	生	g	54.39	1.2	2.2	0.2	1	9	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0001	大米	大米	dami	d	谷物	谷物	生	g	1447.66	7.4	77.9	0.8	0.7	5	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0589	奇亚籽	奇亚籽	qiyazi	q	种子	种子	生	g	2033.42	16.5	42.1	30.7	34.4	16	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0049	小麦面粉	面粉	xiaomaimianfen	x	谷物	谷物	生	g	1502.06	12	73.6	1.5	3	2	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0085	山药	山药	shanyao	s	薯类	薯类	生	g	238.49	1.9	12.4	0.2	0.8	9	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0229	扇贝	扇贝	shanbei	s	海鲜	海鲜	生	g	368.19	16.8	3.2	0.8	0	392	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0289	无糖酸奶	原味酸奶	wutangsuanlai	w	乳制品	乳制品	生	g	263.59	5.3	7	1.6	0	46	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0565	杏仁	杏仁	xingren	x	坚果	坚果	生	g	2422.54	21.2	21.6	49.9	12.5	1	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0553	核桃	核桃	hetao	h	坚果	坚果	生	g	2736.34	15.2	13.7	65.2	6.7	2	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0625	橄榄油	橄榄油	ganlanyou	g	烹饪油	烹饪油	生	g	3698.66	0	0	100	0	2	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0505	橙子	橙子	chengzi	c	水果	水果	生	g	196.65	0.9	11.8	0.1	2.4	0	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0025	燕麦	燕麦	yanmai	y	谷物	谷物	生	g	1577.37	15	66	6.7	10	3	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0157	牛腩	牛腩	niunan	n	肉类	肉类	生	g	1389.09	17.1	0	29.3	0	69	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0145	牛腱	牛腱	niujian	n	肉类	肉类	生	g	472.79	20.1	0	3.5	0	63	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0133	猪五花	五花肉	zhuwuhua	z	肉类	肉类	生	g	2167.31	9.3	0	53	0	32	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0121	猪里脊	里脊肉	zhuliji	z	肉类	肉类	生	g	598.31	20.2	0	6.2	0	53	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0037	玉米	玉米	yumi	y	谷物	谷物	生	g	468.61	4	22.8	1.2	2.9	15	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0445	生菜	生菜	shengcai	s	蔬菜	蔬菜	生	g	62.76	1.4	2.9	0.2	1.3	28	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0649	白砂糖	白糖	baishatang	b	调味料	调味料	生	g	1619.21	0	100	0	0	1	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0013	糙米	糙米	caomi	c	谷物	谷物	生	g	1456.03	7.7	75	2.7	3.4	5	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0061	红薯	地瓜	hongshu	h	薯类	薯类	生	g	359.82	1.6	20.1	0.1	3	55	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0325	红豆	赤小豆	hongdou	h	豆类	豆类	生	g	1355.62	20.2	63.4	0.6	12.7	5	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0313	绿豆	绿豆	lvdou	l	豆类	豆类	生	g	1376.54	21.6	62	1.1	16.3	15	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0169	羊腿肉	羊腿	yangtuirou	y	肉类	肉类	生	g	635.97	20.5	0	7.6	0	62	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0673	一水肌酸	肌酸一水合物	yishuijisuan	y	补剂	补剂	生	g	0.0	0	0	0	0	0	用户提供产品标签 fitlog_07-25.xlsx	中	0
+fd0433	胡萝卜	胡萝卜	huluobo	h	蔬菜	蔬菜	生	g	171.54	0.9	9.6	0.2	2.8	69	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0277	脱脂牛奶	脱脂奶	tuozhiniunai	t	乳制品	乳制品	生	g	146.44	3.4	5	0.1	0	42	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0577	芝麻	芝麻	zhima	z	种子	种子	生	g	2397.43	17.7	23.5	49.7	11.8	11	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0601	花生油	花生油	huashengyou	h	烹饪油	烹饪油	生	g	3698.66	0	0	100	0	0	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0541	花生	花生米	huasheng	h	坚果	坚果	生	g	2372.33	25.8	16.1	49.2	8.5	18	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0481	苹果	苹果	pingguo	p	水果	水果	生	g	217.57	0.3	13.8	0.2	2.4	1	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0517	草莓	草莓	caomei	c	水果	水果	生	g	133.89	0.7	7.7	0.3	2	1	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0613	菜籽油	菜籽油	caiziyou	c	烹饪油	烹饪油	生	g	3698.66	0	0	100	0	0	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0361	菠菜	菠菜	bocai	b	蔬菜	蔬菜	生	g	96.23	2.9	3.6	0.4	2.2	79	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0529	蓝莓	蓝莓	lanmei	l	水果	水果	生	g	238.49	0.7	14.5	0.3	2.4	1	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0217	虾仁	虾仁	xiaren	x	海鲜	海鲜	生	g	364.01	18.6	0.8	0.8	0	119	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0637	蜂蜜	蜂蜜	fengmi	f	调味料	调味料	生	g	1271.94	0.3	82.4	0	0.2	4	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0397	西兰花	西兰花	xilanhua	x	蔬菜	蔬菜	生	g	142.26	2.8	6.6	0.4	2.6	33	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0421	西红柿	番茄	xihongshi	x	蔬菜	蔬菜	生	g	75.31	0.9	3.9	0.2	1.2	5	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0349	豆浆	豆浆	doujiang	d	豆制品	豆制品	生	g	129.7	3	1.2	1.6	0.6	51	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0685	豌豆蛋白粉	豌豆蛋白粉	wandoudanbaifen	w	补剂	补剂	生	g	1631.76	78	8	7	3		用户提供产品标签 fitlog_07-25.xlsx	中	0
+fd0469	金针菇	金针菇	jinzhengu	j	菌菇	菌菇	生	g	133.89	2.7	7.8	0.3	2.7	3	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0457	香菇	香菇	xianggu	x	菌菇	菌菇	生	g	142.26	2.2	6.8	0.5	2.5	9	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0493	香蕉	香蕉	xiangjiao	x	水果	水果	生	g	372.38	1.1	22.8	0.3	2.6	1	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0073	马铃薯	土豆	malingshu	m	薯类	薯类	生	g	322.17	2	17.5	0.1	2.2	6	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0181	鲈鱼	鲈鱼	luyu	l	水产	水产	生	g	439.32	18.6	0	3.4	0	68	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0205	鳕鱼	鳕鱼	xueyu	x	水产	水产	生	g	343.09	17.8	0	0.7	0	54	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0097	鸡胸肉	鸡胸	jixiongrou	j	肉类	肉类	生	g	502.08	22.5	0	2.6	0	45	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0109	鸡腿肉	鸡腿	jitui	j	肉类	肉类	生	g	757.3	18.3	0	11	0	81	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0241	鸡蛋	鸡蛋	jidan	j	蛋类	蛋类	生	g	598.31	12.6	0.7	9.5	0	142	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0253	鸭蛋	鸭蛋	yadan	y	蛋类	蛋类	生	g	774.04	12.8	1.5	13.8	0	146	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0409	黄瓜	黄瓜	huanggua	h	蔬菜	蔬菜	生	g	62.76	0.7	3.6	0.1	0.5	2	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0301	黄豆	大豆	huangdou	h	豆类	豆类	生	g	1866.06	36.5	30.2	19.9	9.3	2	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0697	牛肋排	牛肋条	niuleipai	n	肉类	肉类	生	g	514.63	18.6	0	5.4	0	55	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0698	牛蹄筋	牛筋	niutijin	n	肉类	肉类	生	g	631.78	34.1	2.6	0.5	0	55	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0699	猪肘	猪肘子	zhuzhou	z	肉类	肉类	生	g	1326.33	17	0	28	0	85	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0700	猪大肠	肥肠	zhudachang	z	肉类	肉类	生	g	820.06	6.9	0	18.7	0	67	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0701	小龙虾	螯虾	xiaolongxia	x	海鲜	海鲜	生	g	389.11	14.8	0	3.8	0	62	中国食物成分表与 USDA FoodData Central 交叉核对	中	0
+fd0702	食盐	盐	shiyan	s	调味料	调味料	生	g	0.0	0	0	0	0	39300	中国食物成分表与 USDA FoodData Central 交叉核对	中	0

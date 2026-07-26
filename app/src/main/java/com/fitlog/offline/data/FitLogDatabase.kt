@@ -1,0 +1,11 @@
+package com.fitlog.offline.data
+
+import androidx.room.Database
+import androidx.room.RoomDatabase
+
+@Database(entities = [ExerciseEntity::class, FoodIngredientEntity::class, WorkoutEntity::class, WorkoutExerciseEntity::class,
+    TrainingSetEntity::class, FoodEntryEntity::class, BodyRecordEntity::class, RecoveryRecordEntity::class,
+    TrainingTemplateEntity::class, MealTemplateEntity::class, TrainingTemplateExerciseEntity::class, MealTemplateItemEntity::class,
+    ProgressPhotoEntity::class, DailyTrainingSummaryEntity::class, DailyNutritionSummaryEntity::class, LookupOptionEntity::class,
+    TrainingSetRoundEntity::class], version = 6, exportSchema = true)
+abstract class FitLogDatabase : RoomDatabase() { abstract fun dao(): FitLogDao }
