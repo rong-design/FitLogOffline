@@ -53,4 +53,24 @@ object Migrations {
         // 已有安装视为完成过首次播种，升级后不会把用户删掉的默认模板重新补回。
         db.execSQL("INSERT OR REPLACE INTO `seed_markers` (`key`,`initialized`) VALUES ('training_templates',1),('meal_templates',1)")
     }}
+    val MIGRATION_7_8=object:Migration(7,8){override fun migrate(db:SupportSQLiteDatabase){
+        db.execSQL("ALTER TABLE `workout_exercises` ADD COLUMN `bodyweightSnapshot` INTEGER")
+        db.execSQL("ALTER TABLE `workout_exercises` ADD COLUMN `weightedSnapshot` INTEGER")
+        db.execSQL("ALTER TABLE `workout_exercises` ADD COLUMN `perSideSnapshot` INTEGER")
+        db.execSQL("ALTER TABLE `training_sets` ADD COLUMN `completionElapsedMillis` INTEGER")
+        db.execSQL("ALTER TABLE `training_sets` ADD COLUMN `completionBootId` INTEGER")
+        db.execSQL("ALTER TABLE `training_sets` ADD COLUMN `completionSequence` INTEGER")
+        // Only derive semantics that the historical record itself proves.
+        db.execSQL("UPDATE workout_exercises SET bodyweightSnapshot=CASE WHEN recordTypeSnapshot='自重×次数' THEN 1 WHEN recordTypeSnapshot IN ('重量×次数','单边重量×次数','自重加负重×次数') THEN 0 ELSE NULL END")
+        db.execSQL("UPDATE workout_exercises SET weightedSnapshot=1 WHERE recordTypeSnapshot='自重加负重×次数' OR EXISTS(SELECT 1 FROM training_sets s WHERE s.workoutExerciseId=workout_exercises.id AND (s.bodyweightSnapshotKg IS NOT NULL OR s.extraLoadKg IS NOT NULL))")
+        db.execSQL("UPDATE workout_exercises SET perSideSnapshot=(SELECT MIN(s.perSideWeight) FROM training_sets s WHERE s.workoutExerciseId=workout_exercises.id GROUP BY s.workoutExerciseId HAVING MIN(s.perSideWeight)=MAX(s.perSideWeight))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `workout_runtime_state` (`workoutId` INTEGER NOT NULL, `selectedUnitKey` TEXT, `activeSetId` INTEGER, `anchorSetId` INTEGER, `anchorWallMillis` INTEGER, `anchorElapsedMillis` INTEGER, `anchorBootId` INTEGER, PRIMARY KEY(`workoutId`), FOREIGN KEY(`workoutId`) REFERENCES `workouts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+    }}
+
+    val MIGRATION_8_9=object:Migration(8,9){override fun migrate(db:SupportSQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS sheets_link (id INTEGER NOT NULL PRIMARY KEY, target TEXT NOT NULL, epoch TEXT NOT NULL, enabled INTEGER NOT NULL, problem TEXT NOT NULL, lastSuccess INTEGER, pausedForAuth INTEGER NOT NULL, height REAL NOT NULL, weightUnit TEXT NOT NULL, foodUnit TEXT NOT NULL, lengthUnit TEXT NOT NULL, energyUnit TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS sheets_versions (sequence INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, version TEXT NOT NULL, day INTEGER NOT NULL, event TEXT NOT NULL, created INTEGER NOT NULL, due INTEGER NOT NULL, mergeKey TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL, sent INTEGER, started INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS edit_baselines (workoutId INTEGER NOT NULL PRIMARY KEY, day INTEGER NOT NULL, snapshot TEXT NOT NULL)")
+        db.execSQL("INSERT OR REPLACE INTO seed_markers VALUES ('summary_v9',0)")
+    }}
 }

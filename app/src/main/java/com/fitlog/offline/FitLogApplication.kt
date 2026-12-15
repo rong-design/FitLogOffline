@@ -11,16 +11,67 @@ import com.fitlog.offline.backup.AutoBackupScheduler
 import com.fitlog.offline.settings.SettingsRepository
 
 class FitLogApplication : Application() {
+    internal val sheets by lazy{com.fitlog.offline.sheets.SheetsJobs(this)}
+    internal val trainingNotifications by lazy {com.fitlog.offline.feature.training.TrainingNotifications(this)}
+    val dataOperations by lazy {com.fitlog.offline.session.LocalDataOperations(appScope)}
+    val undoStore by lazy { com.fitlog.offline.session.SessionUndoStore(appScope) }
+    val writeStore by lazy { com.fitlog.offline.session.SessionWriteStore(appScope) }
     lateinit var database: FitLogDatabase; private set
     val seedState = MutableStateFlow<SeedState>(SeedState.Loading)
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    override fun onTerminate(){
+        // Robolectric ends the Application between scenarios. Finish outstanding Room
+        // work before the test environment resets the SQLite connection registry.
+        trainingNotifications.close()
+        appScope.cancel()
+        runBlocking { withTimeoutOrNull(5_000){appScope.coroutineContext.job.join()} }
+        if(::database.isInitialized)database.close()
+        super.onTerminate()
+    }
     override fun onCreate() {
         super.onCreate()
-        database = Room.databaseBuilder(this, FitLogDatabase::class.java, "fitlog.db").addMigrations(Migrations.MIGRATION_1_2,Migrations.MIGRATION_2_3,Migrations.MIGRATION_3_4,Migrations.MIGRATION_4_5,Migrations.MIGRATION_5_6,Migrations.MIGRATION_6_7)
-            .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build()
-        appScope.launch { runCatching { seed() }.onSuccess { seedState.value = SeedState.Ready }.onFailure { seedState.value = SeedState.Error(it.message ?: "初始化失败") } }
-        appScope.launch { runCatching { SettingsRepository(this@FitLogApplication).settings.first().let{AutoBackupScheduler.update(this@FitLogApplication,it.autoBackup,it.backupFrequency,it.backupRetention)} } }
+        database = createDatabase()
+        appScope.launch { runCatching { com.fitlog.offline.backup.RestoreJournal.recoverAll(this@FitLogApplication,SettingsRepository(this@FitLogApplication));sheets.prepare(database);seed();pruneUnusedPhotos() }.onSuccess { seedState.value = SeedState.Ready }.onFailure { seedState.value = SeedState.Error(it.message ?: "初始化失败") } }
+        trainingNotifications
+        appScope.launch { seedState.first{it is SeedState.Ready};sheets.observe();runCatching { SettingsRepository(this@FitLogApplication).settings.first().let{AutoBackupScheduler.update(this@FitLogApplication,it.autoBackup,it.backupFrequency,it.backupRetention)} } }
     }
+    private fun createDatabase():FitLogDatabase = Room.databaseBuilder(this, FitLogDatabase::class.java, "fitlog.db").addMigrations(Migrations.MIGRATION_1_2,Migrations.MIGRATION_2_3,Migrations.MIGRATION_3_4,Migrations.MIGRATION_4_5,Migrations.MIGRATION_5_6,Migrations.MIGRATION_6_7,Migrations.MIGRATION_7_8,com.fitlog.offline.data.Migrations.MIGRATION_8_9)
+            .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING).build()
+
+    fun restoreBackup(uri:android.net.Uri){
+        appScope.launch {
+            trainingNotifications.invalidate()
+            seedState.value=SeedState.Loading
+            var changed=false
+            val result=runCatching {
+                sheets.stop()
+                writeStore.flushAll()
+                val info=com.fitlog.offline.backup.BackupManager(this@FitLogApplication,database,SettingsRepository(this@FitLogApplication)).restore(uri)
+                changed=true
+                info
+            }
+            try {
+                if(changed||!database.isOpen){
+                    writeStore.clearAll();undoStore.clearAll();database.close()
+                    com.fitlog.offline.backup.RestoreJournal.recoverAll(this@FitLogApplication,SettingsRepository(this@FitLogApplication))
+                    database=createDatabase();sheets.prepare(database);seed()
+                    withContext(Dispatchers.Main){
+                        val launch=packageManager.getLaunchIntentForPackage(packageName)?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        if(launch!=null)startActivity(launch)
+                    }
+                }
+                seedState.value=SeedState.Ready
+                sheets.observe()
+                withContext(Dispatchers.Main){android.widget.Toast.makeText(this@FitLogApplication,if(result.isSuccess)result.getOrNull()?.let{"备份已恢复，补齐旧模板：训练 ${it.repairedTrainingTemplates}，饮食 ${it.repairedMealTemplates}"}?:"备份已恢复" else "恢复未完成：${result.exceptionOrNull()?.message}",android.widget.Toast.LENGTH_LONG).show()}
+            }catch(error:Exception){seedState.value=SeedState.Error("恢复保护未能完成，请保留本机数据并重新打开应用：${error.message}")}
+        }
+    }
+
+    private fun pruneUnusedPhotos(){
+        val referenced=database.openHelper.writableDatabase.query("SELECT localPath FROM progress_photos UNION SELECT photoPath FROM body_records WHERE photoPath IS NOT NULL").use{cursor->buildSet{while(cursor.moveToNext())add(cursor.getString(0))}}
+        java.io.File(filesDir,"progress_photos").listFiles()?.filter{it.isFile&&it.name.startsWith("photo_")&&it.path !in referenced}?.forEach{it.delete()}
+    }
+
     internal suspend fun seed() {
         val dao=database.dao()
         if (dao.builtInExerciseCount()!=30) assets.open("exercises.tsv").bufferedReader().useLines { lines ->
@@ -49,6 +100,10 @@ class FitLogApplication : Application() {
                     confidence=c[16],estimated=c[17]=="1",builtIn=true,userCreated=false
                 )
             }) }
+        }
+        if(dao.seedMarker("summary_v9")?.initialized==false){
+            FitLogRepository(database).rebuildAllSummaries()
+            dao.upsertSeedMarker(SeedMarkerEntity("summary_v9"))
         }
         seedLookupOptions(dao)
         seedTrainingTemplates(dao)

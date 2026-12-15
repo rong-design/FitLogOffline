@@ -1,20 +1,19 @@
-# `.fitbackup` 格式
+# .fitbackup v3
 
-`.fitbackup` 是 ZIP 容器，当前格式版本为 2，数据库 schema 为 5：
+ZIP 容器包括 manifest.json、database/fitlog.db、preferences/settings.json、media/progress_photos/*、checksums.sha256 与 README.txt。当前格式 3，数据库 schema 9，共 22 张 Room 表。清单仍计数原有 19 张业务及状态表，另含历史编辑基线。连接与待发版本只保留空表结构。
 
-```text
-manifest.json
-database/fitlog.db
-preferences/settings.json
-media/progress_photos/*
-checksums.sha256
-README.txt
-```
+创建时在一个 Room 事务内逐表复制数据库，连同 room_master_table、索引与 sqlite_sequence；不直接复制正在写入的 WAL 主文件，也不依赖低版本 SQLite 缺少的 VACUUM INTO。随后从快照读取照片引用，逐文件复制、计算 SHA-256、流式打包，内存不容纳整库或整批照片。捕获期间以共享锁暂停设置写入，并在同一 Room 事务内捕获数据库、设置与引用照片，形成一个静止窗口；设置由 DataStore 单次快照读取，底层存储引擎仍相互独立。
 
-清单包含格式版本、实际数据库版本、应用版本、创建时间、平台、文件数、是否含照片、摘要算法，以及全部 17 张 Room 业务表的记录数。`checksums.sha256` 覆盖数据库、设置和每张由数据库引用的照片。
+本地文件先写 .partial，验证 SQLite integrity_check、foreign_key_check、逐表数量和逐文件摘要，fsync 后改为正式文件名。系统文档 URI 先在本机生成并验证，再复制到所选位置并回读验证；系统提供者不保证原子重命名，失败文件可能需用户在文件管理器中处理。
 
-创建前执行 WAL checkpoint。验证阶段防止 ZIP 路径穿越，检查必需文件、格式版本、数据库实际 `user_version`、每个 SHA-256、照片数量、逐表记录数，并对 SQLite 执行 `PRAGMA integrity_check`。恢复先检查剩余空间并保存当前数据库、设置和照片的临时回滚副本；替换数据库前清理 `-wal`、`-shm` 和 `-journal` 边文件，并把照片路径迁移到当前设备的应用私有目录。任何替换、路径迁移或设置恢复失败都会恢复原数据。恢复成功后应用重启，以安全地重新打开 Room。
+恢复先完整解包和验证，拒绝路径越界与重复路径。先在临时候选数据库完成 Room 迁移和关联验证，再在 files/restore-journals/数据库名 下准备数据库、设置、照片回滚副本，全部写完后同步发布 pending 标记，再关闭旧 Room、替换数据与照片、重定位路径，使用已通过真实 Room 迁移链验证的候选数据库。全部成功后删除 pending 标记并重新打开应用页面。失败时回滚；进程在 pending 期间退出，下次启动在业务数据库打开前执行回滚。回滚本身失败会保留标记和副本并显示初始化错误，不会宣称已成功恢复。
 
-验证器继续接受旧格式 v1 备份，并以备份数据库本身的实际 schema 为准；高于当前 schema 的备份会被拒绝，旧 schema 会由 Room 的非破坏迁移在重启时升级。
+读取格式 v1/v2，按数据库实际 user_version 校验；v2 不要求后来新增的 seed_markers/workout_runtime_state 清单项。旧数据库在持久化回滚保护内通过 Room v1→v8 迁移，不重写历史训练/营养快照。高于当前格式或 schema 的备份被拒绝。
 
-自动备份保存在应用私有 `files/backups`，可选每日或每周执行，要求存储空间非低位，并按 1–30 份保留策略清理旧文件。
+自动备份使用 WorkManager，每日/每周、存储空间约束，保留 1–30 份；只有成功验证后的正式 fitlog_auto_*.fitbackup 参与清理，.partial 不计入。备份未加密，不上传、不联网。
+
+2.0.6 设置 JSON 新增可选布尔字段 trainingLockScreenEnabled，缺失时默认 false；trainingKeepScreenOn 缺失时仍默认 true。此项不改变 v3 容器或 Room v8 schema。通知设备会话、按钮令牌、显示焦点和待重试操作不导出；应用恢复入口先使旧会话失效，进入进行中的训练页后才按恢复的用户开关重新发布通知。
+
+## 2.1.0
+
+备份格式 3，数据库 schema 9。设备连接和待发版本不随备份迁移，恢复后重新连接。编辑基线用于未提交历史记录的版本隔离。

@@ -1,0 +1,11 @@
+<resources>
+    <string name="training_notice_text_1">"间歇 "</string>
+    <string name="training_notice_text_2">✓\n完成本组</string>
+    <string name="training_notice_text_3">重量 kg</string>
+    <string name="training_notice_text_4">−</string>
+    <string name="training_notice_text_5">+</string>
+    <string name="training_notice_text_6">次数</string>
+    <string name="training_notice_text_7">‹ 上一项</string>
+    <string name="training_notice_text_8">下一项 ›</string>
+    <string name="training_notice_text_9">重试保存</string>
+</resources>

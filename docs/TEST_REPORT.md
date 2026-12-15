@@ -1,21 +1,66 @@
-# 测试报告
+# 训练·饮食 2.0 验证报告
 
-2026-07-26 全量 `testDebugUnitTest`：68 项通过，0 失败，0 跳过。
+验证时间：2026-10-29T14:40:12+08:00。最终构建会话 96687 退出码 0，`BUILD SUCCESSFUL in 5m 21s`。
 
-覆盖范围：
+## 结果
 
-- 训练量、单双边、自重/辅助负荷、Epley + Brzycki 综合 1RM、有效组、营养缩放、体重趋势。
-- 组时间快照冻结、结束训练后禁止新增或重算计时、跨动作与超级组轮次计时、完成训练持久编辑、训练级联删除与稳定 ID 撤销、多轮组汇总、自重动作全路径清除重量。
-- 三轮递减组在统一训练明细路径和导出中完整展开；CSV BOM 及逗号/引号/换行转义，19 工作表 XLSX OOXML/数值单元格。
-- Room 建库、搜索分页、软/硬删除、模板删除墓碑与重复初始化、训练/模板深复制、动作上次表现与历史最佳聚合、负重动作体重快照、饮食复制及覆盖撤销。
-- 使用导出的 v1 schema 创建数据库并执行 v1→v2→v3→v4→v5→v6→v7 连续迁移验证；v7 仅追加可空组时间、超级组、模板删除和播种标记，不改写历史快照。
-- 数据库 17 张业务表、DataStore 设置和数据库引用照片的完整备份→清空→恢复往返；备份格式/schema/逐表记录数校验及篡改备份拒绝。
-- 屏幕宽度三分之二的破坏性滑动阈值；超级组按稳定 ID 合并，动作顺序稳定；轮次按全部动作同步新增/删除/恢复、缺项拦截、统一完成/取消及单份组时间快照。
-- 新增普通组、多轮组轮次和超级组轮次分别继承上一组/上一轮数据；超级组首轮接续前一训练单元或训练开始时间；摘要标记单侧重量并用单标题、多动作行展示超级组。
-- Robolectric Compose UI：训练部位选择、常驻撤销/反撤销顶栏、空重量组记录、已结束训练详情、饮食连续添加、摘要组时间开关、身体/设置核心流程、自定义动作/食材，以及删除默认模板后重复初始化不恢复。
+- 数据验证：30 个动作、65 种食材，能量 kJ、宏量营养一致性通过；62/65 有钠数据。
+- JVM/Robolectric：105 项，失败 0、错误 0、跳过 0。
+- Lint：No issues found（0 错误、0 警告）。
+- Debug APK 组装成功；包名 com.fitlog.offline，版本 2.0（8），最低 API 26，目标 API 35。
+- APK v2 签名验证通过。签名证书摘要与本次改造中前一阶段构建一致，未更换密钥。
+- 成品 APK 没有 INTERNET / ACCESS_NETWORK_STATE；系统自动备份关闭。
+- 原始 APK 和交付副本的 SHA-256 一致，成品修改时间晚于受检源码。
 
-`scripts/validate_data.py`：30 个动作、65 种食材，数量、ID/名称唯一性、必填字段、能量/宏量营养一致性及营养范围通过；65 种食材中 62 种含钠数据，3 种品牌/配方蛋白粉按规则保留空值。
+## 验证命令
 
-`scripts/generate_performance_data.py`：800 动作、1,000 食材、2,000 训练、50,000 训练组、50,000 饮食条目、2,000 身体记录，跨度 1,825 天；本机 100 次平均查询为 Dashboard 0.078 ms、动作搜索 0.070 ms、训练汇总 0.068 ms。训练编辑页另外通过按动作分组的 Room Flow、稳定 ID key、折叠内容不组合和 300 ms 输入防抖避免全页更新。
+```powershell
+python scripts/validate_data.py
+gradle.bat testDebugUnitTest lintDebug assembleDebug --offline --no-daemon --max-workers=2 '-Pkotlin.compiler.execution.strategy=in-process'
+apksigner.bat verify --verbose --print-certs app-debug.apk
+aapt.exe dump badging app-debug.apk
+aapt.exe dump permissions app-debug.apk
+```
 
-最终执行 `testDebugUnitTest lintDebug assembleDebug --no-daemon` 成功；Lint 为 `No issues found.`。独立保留的 `FitLogOffline-v1.66-debug.apk` 为 19,585,970 字节，SHA-256 为 `21C705000D60C34D05D9893250E96A4EB894654976138C62C1F95CDCB0871B71`，APK Signature Scheme v2 校验通过。包名保持 `com.fitlog.offline`，版本为 `1.66`（versionCode 7），Room schema 保持 v7，Debug 合并 Manifest 无 `INTERNET` 或 `ACCESS_NETWORK_STATE` 权限。本机无设备或模拟器镜像，因此未执行 `connectedDebugAndroidTest`；必要 UI/E2E 流程由 Robolectric Compose 测试覆盖。
+使用已有本机 JDK 21、SDK/Build Tools 35、Gradle 8.9 与离线依赖缓存。最后一轮使用进程内 Kotlin 编译，避免编译守护进程连接问题。SDK XML v4/v3 的工具提示没有导致任务失败。
+
+## 场景与证据
+
+训练覆盖快速字段修改、并发加减、长按与松手、大字体/小宽度直接输入、缺少输入补填重试、跨动作间歇、取消完成、重建恢复、整轮超级组与历史时间冻结。记录覆盖部分字段更新、显式清空、非法值保护、快照撤销和新的独立修改保护。数据覆盖 v1→v8 迁移、v7 历史快照、v1/v2/schema7 备份恢复、v3 数据/设置/照片往返、损坏拒绝、中断标记回滚及自增 ID 保留。统计覆盖未结束训练/未完成组/热身排除、多轮、左右次数、正式组与有效组、SQL 先筛选后取最近 N 次；导出覆盖 21 表、数值类型与新计时字段。照片测试验证有界采样与 EXIF 旋转。
+
+| 测试类 | 项数 |
+|---|---:|
+| BackupRoundTripTest | 2 |
+| CoreLogicTest | 21 |
+| CoreUiFlowTest | 3 |
+| DatabaseRepositoryTest | 37 |
+| DeviceClockTest | 1 |
+| IntervalClockTest | 6 |
+| LegacyBackupTest | 1 |
+| MigrationTest | 1 |
+| PhotoThumbnailTest | 1 |
+| QuickAdjustUiTest | 3 |
+| RecordPatchesTest | 3 |
+| RestoreJournalTest | 2 |
+| Schema8MigrationTest | 1 |
+| SessionStateTest | 4 |
+| TodaySummaryBuilderTest | 4 |
+| TrainingSessionTest | 5 |
+| WorkbenchRecordsTest | 2 |
+| WriteAndSummaryTest | 8 |
+
+## 成品标识
+
+APK SHA-256：`8E8C6BADAF153D878151168638A34D5907E5AE3176C26D3C038E7B417939174F`
+
+证书 SHA-256：`e3d0ea03d8122b987e7c014497a8a373049a020a59de7e5255af6f070b53b8dc`
+
+源码摘要清单：artifacts/2.0/source-manifest.sha256。完整测试、构建、数据校验和 APK 检查结果与安装包一起保留在 artifacts/2.0。
+
+## 验证边界
+
+按用户要求未运行模拟器、真机和设备端测试。Robolectric/Compose 检查在宿主机执行，不代表真实设备的像素显示、触摸体验、帧率、后台行为、系统文件选择器或覆盖安装已通过验收。
+
+这是沿用现有 Debug 签名的本地候选包；更早安装包已不在构建目录，未与该安装包做证书比对，也没有进行在机安装升级。Room 非破坏迁移与历史保留由宿主机迁移测试证明。
+
+本次实际模型为 GPT-6.1 Sol，推理强度 High；依据本地会话 turn_context 核对，不是把方案建议当作实际设置。

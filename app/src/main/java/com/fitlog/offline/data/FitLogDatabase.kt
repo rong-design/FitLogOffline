@@ -7,5 +7,5 @@ import androidx.room.RoomDatabase
     TrainingSetEntity::class, FoodEntryEntity::class, BodyRecordEntity::class, RecoveryRecordEntity::class,
     TrainingTemplateEntity::class, MealTemplateEntity::class, TrainingTemplateExerciseEntity::class, MealTemplateItemEntity::class,
     ProgressPhotoEntity::class, DailyTrainingSummaryEntity::class, DailyNutritionSummaryEntity::class, LookupOptionEntity::class,
-    TrainingSetRoundEntity::class, SeedMarkerEntity::class], version = 7, exportSchema = true)
+    TrainingSetRoundEntity::class, SeedMarkerEntity::class, WorkoutRuntimeEntity::class, SheetsLink::class, SheetsVersion::class, EditBaseline::class], version = 9, exportSchema = true)
 abstract class FitLogDatabase : RoomDatabase() { abstract fun dao(): FitLogDao }

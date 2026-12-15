@@ -1,9 +1,10 @@
-@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class,androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class,androidx.compose.material3.ExperimentalMaterial3Api::class,androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.fitlog.offline.feature.training
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
@@ -21,6 +22,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -36,7 +39,7 @@ import com.fitlog.offline.domain.UnitConversions
 import com.fitlog.offline.domain.TrainingCalculations
 import com.fitlog.offline.domain.TrainingRecordRows
 import com.fitlog.offline.domain.groupTimeText
-import com.fitlog.offline.domain.performanceText
+import com.fitlog.offline.domain.sessionFact
 import com.fitlog.offline.settings.SettingsRepository
 import com.fitlog.offline.settings.UserSettings
 import kotlinx.coroutines.Dispatchers
@@ -45,33 +48,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 
-private fun WorkoutEntity.matchesTrainingPart(part:String):Boolean {
-    val aliases=when(part) {
-        "胸部" -> listOf("胸部","胸")
-        "肩部" -> listOf("肩部","肩")
-        "背部" -> listOf("背部","背")
-        "腿部" -> listOf("腿部","腿","股四头","臀腿","腘绳肌","臀")
-        "手臂" -> listOf("手臂","二头","三头","肱二头","肱三头")
-        else -> listOf(part)
-    }
-    return aliases.any{bodyParts.contains(it)}
-}
-
-private data class UndoEntry(val label:String,val undo:suspend ()->Unit,val redo:suspend ()->Unit)
-private class UndoHistory {
-    private val undoStack=mutableListOf<UndoEntry>()
-    private val redoStack=mutableListOf<UndoEntry>()
-    var undoCount by mutableIntStateOf(0);private set
-    var redoCount by mutableIntStateOf(0);private set
-    fun record(entry:UndoEntry){undoStack+=entry;redoStack.clear();sync()}
-    suspend fun undo(){undoStack.removeLastOrNull()?.let{it.undo();redoStack+=it};sync()}
-    suspend fun redo(){redoStack.removeLastOrNull()?.let{it.redo();undoStack+=it};sync()}
-    private fun sync(){undoCount=undoStack.size;redoCount=redoStack.size}
-}
-
+private typealias UndoHistory=com.fitlog.offline.session.SessionUndoHistory
+private fun UndoEntry(label:String,undo:suspend ()->Unit,redo:suspend ()->Unit)=com.fitlog.offline.session.SessionUndoEntry(undo,redo,label)
 @Composable private fun UndoRedoActions(history:UndoHistory,scope:kotlinx.coroutines.CoroutineScope){
-    IconButton({scope.launch{history.undo()}},enabled=history.undoCount>0){Icon(Icons.AutoMirrored.Filled.Undo,"撤销")}
-    IconButton({scope.launch{history.redo()}},enabled=history.redoCount>0){Icon(Icons.AutoMirrored.Filled.Redo,"反撤销")}
+    com.fitlog.offline.session.SessionUndoActions(history,scope)
 }
 
 internal data class ExerciseDisplayGroup(val key:String,val members:List<WorkoutExerciseEntity>)
@@ -100,28 +80,53 @@ internal fun exerciseDisplayGroups(rows:List<WorkoutExerciseEntity>):List<Exerci
 
 @Composable
 fun TrainingFeature(app:FitLogApplication){
-    val repo=remember{FitLogRepository(app.database)};val dao=repo.dao;val scope=rememberCoroutineScope();val settings by remember{SettingsRepository(app).settings}.collectAsStateWithLifecycle(UserSettings())
-    val history by dao.workouts(200).collectAsStateWithLifecycle(emptyList());val performances by dao.recentWorkoutPerformances(200).collectAsStateWithLifecycle(emptyList());val partOptions by dao.lookupOptions(LookupTypes.TRAINING_PART).collectAsStateWithLifecycle(emptyList());var active by remember{mutableStateOf<WorkoutEntity?>(null)};var detailWorkout by remember{mutableStateOf<WorkoutEntity?>(null)};var selectedParts by remember{mutableStateOf<Set<String>>(emptySet())}
+    val repo=remember{FitLogRepository(app.database)};val dao=repo.dao;val scope=rememberCoroutineScope();val storedSettings by remember{SettingsRepository(app).settings}.collectAsStateWithLifecycle(initialValue=null);val settings=storedSettings?:UserSettings()
+    var term by remember{mutableStateOf("")}
+    var start by remember{mutableStateOf<Long?>(null)}
+    var end by remember{mutableStateOf<Long?>(null)}
+    var search by remember{mutableStateOf(false)}
+    var datePick by remember{mutableIntStateOf(0)}
+    val partOptions by dao.lookupOptions(LookupTypes.TRAINING_PART).collectAsStateWithLifecycle(emptyList());var active by remember{mutableStateOf<WorkoutEntity?>(null)};var detailWorkout by remember{mutableStateOf<WorkoutEntity?>(null)};var selectedParts by remember{mutableStateOf<Set<String>>(emptySet())}
     var manage by remember{mutableStateOf(false)};var manageParts by remember{mutableStateOf(false)};var templates by remember{mutableStateOf(false)};var addExercise by remember{mutableStateOf(false)};var addBeforeIndex by remember{mutableStateOf<Int?>(null)};var createWorkout by remember{mutableStateOf(false)};var templateSource by remember{mutableStateOf<WorkoutEntity?>(null)};var templateName by remember{mutableStateOf("")}
-    val undoHistory=remember{UndoHistory()};val expandedActions=remember{mutableStateMapOf<String,Boolean>()}
-    LaunchedEffect(history){active=withContext(Dispatchers.IO){dao.activeWorkout()}}
+    val undoHistory=remember(app){app.undoStore.history("training")}
+    LaunchedEffect(dao){dao.currentWorkout().collect{active=it}}
+    var limit by remember(start,end,term,selectedParts){mutableIntStateOf(40)}
+    val history by remember(start,end,term,limit,selectedParts){
+        dao.history(start?:Long.MIN_VALUE,end?:Long.MAX_VALUE,term.trim(),limit+1,selectedParts.toList())
+    }.collectAsStateWithLifecycle(emptyList())
+    if(datePick!=0)com.fitlog.offline.ui.DateSelection((if(datePick==1)start else end)?:LocalDate.now().toEpochDay(),{datePick=0}){day->
+        if(datePick==1){start=day;if(day>(end?:day))end=day}else{end=day;if(day<(start?:day))start=day}
+        datePick=0
+    }
+    var pendingDelete by remember{mutableStateOf<WorkoutEntity?>(null)}
+    var deletingWorkout by remember{mutableStateOf(false)}
+    var deleteError by remember{mutableStateOf<String?>(null)}
     val current=active
-    if(current==null)Scaffold(floatingActionButtonPosition=FabPosition.Start,floatingActionButton={FloatingActionButton({createWorkout=true}){Icon(Icons.Default.Add,"开始空白训练")}}){pad->Column(Modifier.fillMaxSize().padding(pad)){
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){Text("训练",style=MaterialTheme.typography.headlineMedium,modifier=Modifier.weight(1f));UndoRedoActions(undoHistory,scope);IconButton({manage=true}){Icon(Icons.AutoMirrored.Filled.List,"动作库")};IconButton({templates=true}){Icon(Icons.Default.ContentCopy,"训练模板")}}
+    if(current==null)Scaffold(contentWindowInsets=WindowInsets(0,0,0,0),floatingActionButtonPosition=FabPosition.Start,floatingActionButton={FloatingActionButton({createWorkout=true}){Icon(Icons.Default.Add,"开始空白训练")}}){pad->Column(Modifier.fillMaxSize().padding(pad)){
+        com.fitlog.offline.ui.PageHeader("训练"){IconButton({search=!search}){Icon(Icons.Default.Search,"查找训练")};UndoRedoActions(undoHistory,scope);IconButton({manage=true}){Icon(Icons.AutoMirrored.Filled.List,"动作库")};IconButton({templates=true}){Icon(Icons.Default.ContentCopy,"训练模板")}}
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=12.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){FilterChip(selectedParts.isEmpty(),{selectedParts=emptySet()},{Text("全部")});partOptions.forEach{option->FilterChip(option.name in selectedParts,{selectedParts=if(option.name in selectedParts)selectedParts-option.name else selectedParts+option.name},{Text(option.name)})};IconButton({manageParts=true}){Icon(Icons.Default.Settings,"管理训练部位")}}
-        Text("点击查看 · 长按复制 · 左滑超过三分之二删除",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(horizontal=16.dp,vertical=2.dp))
-        val shown=history.filter{w->w.completed&&(selectedParts.isEmpty()||selectedParts.any(w::matchesTrainingPart))}
-        if(shown.isEmpty())Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(history.none{it.completed})"还没有训练记录，点击左下角开始。" else "没有符合筛选条件的训练记录")}
+        if(search){
+            OutlinedTextField(term,{term=it},singleLine=true,placeholder={Text("训练或动作名称")},modifier=Modifier.padding(horizontal=16.dp).fillMaxWidth())
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=12.dp)){
+                TextButton({datePick=1}){Text(start?.let{LocalDate.ofEpochDay(it).toString()}?:"开始日期")}
+                TextButton({datePick=2}){Text(end?.let{LocalDate.ofEpochDay(it).toString()}?:"结束日期")}
+                TextButton({term="";start=null;end=null;selectedParts=emptySet()}){Text("清空筛选")}
+            }
+        }
+        val shown=history.take(limit)
+        if(shown.isEmpty())Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(if(term.isBlank()&&start==null&&end==null&&selectedParts.isEmpty())"还没有训练记录，点击左下角开始。" else "没有符合筛选条件的训练记录")}
         else LazyColumn(contentPadding=PaddingValues(bottom=88.dp)){items(shown,key={it.id}){w->
-            val p=performances.firstOrNull{it.workoutId==w.id}
+            val performance by remember(w.id){dao.performanceRow(w.id)}.collectAsStateWithLifecycle(emptyList())
+            val p=performance.firstOrNull()
             val screenWidthPx=with(LocalDensity.current){LocalConfiguration.current.screenWidthDp.dp.toPx()}
             val dismiss=rememberSwipeToDismissBoxState(
-                confirmValueChange={value->if(value==SwipeToDismissBoxValue.EndToStart)scope.launch{val snapshot=repo.deleteWorkout(w.id);undoHistory.record(UndoEntry("删除训练记录",{repo.restoreWorkout(snapshot)},{repo.deleteWorkout(snapshot.workout.id)}))};false},
+                confirmValueChange={value->if(value==SwipeToDismissBoxValue.EndToStart){pendingDelete=w;deleteError=null};false},
                 positionalThreshold={InteractionThresholds.destructiveSwipe(screenWidthPx)}
             )
-            SwipeToDismissBox(state=dismiss,enableDismissFromStartToEnd=false,backgroundContent={Box(Modifier.fillMaxSize().padding(horizontal=20.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"左滑超过三分之二删除训练记录",tint=MaterialTheme.colorScheme.error)}},content={ListItem(headlineContent={Text(w.name,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Column{Text("${LocalDate.ofEpochDay(w.dateEpochDay)} · 总时长 ${w.durationSeconds/60} 分钟");Text("正式 ${p?.formalDurationSeconds?.div(60)?.let{"$it 分钟"}?:"暂无"} · ${p?.workingSets?:0} 组 · ${p?.totalReps?:0} 次 · ${UnitConversions.oneDecimal(p?.volumeKg?:0.0)} kg",maxLines=1,overflow=TextOverflow.Ellipsis)}},modifier=Modifier.combinedClickable(onClick={detailWorkout=w},onLongClick={scope.launch{withContext(Dispatchers.IO){repo.duplicateWorkout(w.id,LocalDate.now().toEpochDay())};active=withContext(Dispatchers.IO){dao.activeWorkout()}}}),leadingContent={Icon(Icons.Default.FitnessCenter,null)},trailingContent={Icon(Icons.Default.ChevronRight,"查看训练详情")})});HorizontalDivider()
-        }}
-    }} else WorkoutEditor(current,repo,settings,isCompletedEdit=current.completed,undoHistory=undoHistory,expandedActions=expandedActions,onWorkoutUpdated={updated->active=updated},onAdd={addBeforeIndex=null;addExercise=true},onAddBefore={we->addBeforeIndex=we.orderIndex;addExercise=true},onFinish={scope.launch{withContext(Dispatchers.IO){if(current.completed)repo.saveWorkoutEdit(current.id)else repo.finishWorkout(current.id)};active=null}})
+            SwipeToDismissBox(state=dismiss,modifier=Modifier.testTag("workout-history-${w.id}"),enableDismissFromStartToEnd=false,enableDismissFromEndToStart=true,backgroundContent={Box(Modifier.fillMaxSize().padding(horizontal=20.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"左滑后确认删除训练记录",tint=MaterialTheme.colorScheme.error)}},content={ListItem(headlineContent={Text(w.name,maxLines=2,overflow=TextOverflow.Ellipsis)},supportingContent={Column{Text("${LocalDate.ofEpochDay(w.dateEpochDay)} · 总时长 ${w.durationSeconds/60} 分钟");Text("正式 ${p?.formalDurationSeconds?.div(60)?.let{"$it 分钟"}?:"暂无"} · ${p?.workingSets?:0} 组 · ${p?.totalReps?:0} 次 · ${UnitConversions.oneDecimal(UnitConversions.weightFromKg(p?.volumeKg?:0.0,settings.weightUnit))} ${settings.weightUnit}",maxLines=1,overflow=TextOverflow.Ellipsis)}},modifier=Modifier.combinedClickable(onClick={detailWorkout=w},onLongClick={scope.launch{withContext(Dispatchers.IO){repo.duplicateWorkout(w.id,LocalDate.now().toEpochDay())};active=withContext(Dispatchers.IO){dao.activeWorkout()}}}),trailingContent={Icon(Icons.Default.ChevronRight,"查看训练详情")})});HorizontalDivider()
+        }; if(history.size>limit)item{TextButton({limit+=40}){Text("加载更多")}}}
+    }} else WorkoutEditor(current,repo,settings,keepScreenOn=storedSettings?.trainingKeepScreenOn==true,undoHistory=undoHistory,onWorkoutUpdated={updated->active=updated},onAdd={addBeforeIndex=null;addExercise=true},onAddBefore={we->addBeforeIndex=we.orderIndex;addExercise=true},onFinish={active=null})
+    pendingDelete?.let{target->AlertDialog(onDismissRequest={if(!deletingWorkout)pendingDelete=null},title={Text("删除整次训练记录？")},text={Column{Text("${LocalDate.ofEpochDay(target.dateEpochDay)} · ${target.name}\n将删除本次训练及全部动作和训练组，删除后可以撤销。");deleteError?.let{Text(it,color=MaterialTheme.colorScheme.error)}}},confirmButton={TextButton({deletingWorkout=true;scope.launch{try{val snapshot=withContext(Dispatchers.IO){repo.deleteWorkout(target.id)};undoHistory.record(UndoEntry("删除训练记录",{repo.restoreWorkout(snapshot)},{repo.deleteWorkout(snapshot.workout.id)}));pendingDelete=null}catch(e:Exception){deleteError=e.message?:"删除失败，请重试"}finally{deletingWorkout=false}}},enabled=!deletingWorkout){Text(if(deletingWorkout)"正在删除…" else "确认删除")}},dismissButton={TextButton({pendingDelete=null},enabled=!deletingWorkout){Text("取消")}})}
     if(addExercise&&current!=null)ExercisePicker(repo,onClose={addExercise=false;addBeforeIndex=null}){ex->scope.launch{withContext(Dispatchers.IO){repo.addExercise(current.id,ex.id,addBeforeIndex)};addExercise=false;addBeforeIndex=null}}
     if(createWorkout)WorkoutInfoDialog(null,dao,onClose={createWorkout=false}){draft->scope.launch{withContext(Dispatchers.IO){repo.startWorkout(draft.name,draft.bodyParts,draft.dateEpochDay,draft.notes,null)};active=withContext(Dispatchers.IO){dao.activeWorkout()};createWorkout=false}}
     if(manage)ExerciseManager(repo){manage=false}
@@ -131,396 +136,106 @@ fun TrainingFeature(app:FitLogApplication){
     templateSource?.let{source->AlertDialog(onDismissRequest={templateSource=null},title={Text("保存为训练模板")},text={OutlinedTextField(templateName,{templateName=it},label={Text("模板名称*")},singleLine=true)},confirmButton={TextButton({scope.launch{withContext(Dispatchers.IO){repo.saveWorkoutAsTemplate(source.id,templateName)};templateSource=null}},enabled=templateName.isNotBlank()){Text("保存")}},dismissButton={TextButton({templateSource=null}){Text("取消")}})}
 }
 
-@Composable private fun WorkoutEditor(workout:WorkoutEntity,repo:FitLogRepository,settings:UserSettings,isCompletedEdit:Boolean,undoHistory:UndoHistory,expandedActions:MutableMap<String,Boolean>,onWorkoutUpdated:(WorkoutEntity)->Unit,onAdd:()->Unit,onAddBefore:(WorkoutExerciseEntity)->Unit,onFinish:()->Unit){
-    val exercises by repo.dao.workoutExercises(workout.id).collectAsStateWithLifecycle(emptyList());val scope=rememberCoroutineScope();val focusManager=LocalFocusManager.current;var editWorkout by remember{mutableStateOf(false)}
-    val displayGroups=remember(exercises){exerciseDisplayGroups(exercises)}
-    Scaffold(
-        topBar={
-            TopAppBar(
-                title={
-                    Column {
-                        Text(if(isCompletedEdit)"修改已结束训练" else "训练进行中",maxLines=1)
-                        Text(
-                            "${LocalDate.ofEpochDay(workout.dateEpochDay)} · ${workout.bodyParts.ifBlank{"未设部位"}} · ${exercises.size} 个动作",
-                            style=MaterialTheme.typography.bodySmall,
-                            maxLines=1,
-                            overflow=TextOverflow.Ellipsis
-                        )
-                    }
-                },
-                actions={
-                    UndoRedoActions(undoHistory,scope)
-                    IconButton({editWorkout=true}){Icon(Icons.Default.Edit,"编辑训练资料")}
-                },
-                windowInsets=WindowInsets(0,0,0,0)
-            )
+@Composable private fun WorkoutEditor(workout:WorkoutEntity,repo:FitLogRepository,settings:UserSettings,keepScreenOn:Boolean,undoHistory:UndoHistory,onWorkoutUpdated:(WorkoutEntity)->Unit,onAdd:()->Unit,onAddBefore:(WorkoutExerciseEntity)->Unit,onFinish:suspend ()->Unit){
+    TrainingScreenAwake(keepScreenOn)
+    val context=LocalContext.current
+    val model:TrainingWorkbenchViewModel=viewModel(key="workbench-${workout.id}",factory=TrainingWorkbenchViewModel.Factory(repo,workout.id,DeviceWorkoutClock(context),(context.applicationContext as FitLogApplication).writeStore.queue("training")))
+    val settingsRepository=remember(context){SettingsRepository(context.applicationContext)}
+    val undoStatus by undoHistory.state.collectAsStateWithLifecycle()
+    val scope=rememberCoroutineScope()
+    var editWorkout by remember{mutableStateOf(false)}
+    var details by remember{mutableStateOf<TrainingSetEntity?>(null)}
+    var detailsExercise by remember{mutableStateOf<ExerciseEntity?>(null)}
+    var deleteSet by remember{mutableStateOf<TrainingSetEntity?>(null)}
+    var deleteRound by remember{mutableStateOf<TrainingSetRoundEntity?>(null)}
+    var menuGroup by remember{mutableStateOf<ExerciseDisplayGroup?>(null)}
+    var removeMember by remember{mutableStateOf<WorkoutExerciseEntity?>(null)}
+    var sorting by remember{mutableStateOf(false)}
+    var sortBusy by remember{mutableStateOf(false)}
+    var sortError by remember{mutableStateOf<String?>(null)}
+    val workbench by model.state.collectAsStateWithLifecycle()
+    val writeError by model.error.collectAsStateWithLifecycle()
+    val groupIds=workbench.selectedGroup?.members.orEmpty().map{it.id}
+    val focus=workbench.currentSet?.takeIf{settings.showWarmup||it.setType!="热身组"}
+        ?:workbench.selectedSets.firstOrNull{!it.completed&&(settings.showWarmup||it.setType!="热身组")}
+    var previous by remember(groupIds,focus?.setIndex){mutableStateOf(emptyList<PreviousValue>())}
+    val targets=workbench.selectedSets.filter{it.setIndex==focus?.setIndex}.map{it.id}
+    val roundInputs by remember(targets){repo.dao.watchRounds(targets)}.collectAsStateWithLifecycle(emptyList())
+    LaunchedEffect(groupIds,focus?.setIndex,workbench.selectedSets,roundInputs,workout.dateEpochDay){
+        previous=focus?.let{repo.previousValues(workout.id,groupIds,it.setIndex)}.orEmpty()
+    }
+    TrainingWorkbench(model,settings,onAdd,{editWorkout=true},onFinish,
+        toolbar={
+            if(!workout.completed&&!workout.editing)TrainingNotificationEntry(context.applicationContext as FitLogApplication,workout.id,settings.trainingLockScreenEnabled)
+            IconButton({model.execute{withContext(Dispatchers.Main){check(undoHistory.undo()){undoHistory.state.value.error?:"撤销失败"}};repo.refreshIntervalAnchor(workout.id)}},enabled=undoStatus.undoCount>0&&!undoStatus.busy){Icon(Icons.AutoMirrored.Filled.Undo,"撤销")}
+            IconButton({model.execute{withContext(Dispatchers.Main){check(undoHistory.redo()){undoHistory.state.value.error?:"重做失败"}};repo.refreshIntervalAnchor(workout.id)}},enabled=undoStatus.redoCount>0&&!undoStatus.busy){Icon(Icons.AutoMirrored.Filled.Redo,"反撤销")}
         },
-        floatingActionButton={Row(Modifier.fillMaxWidth().padding(start=32.dp),horizontalArrangement=Arrangement.SpaceBetween){SmallFloatingActionButton(onAdd){Icon(Icons.Default.Add,"添加动作")};ExtendedFloatingActionButton(onClick={scope.launch{focusManager.clearFocus(force=true);delay(350);onFinish()}}){Icon(Icons.Default.Check,"完成");Spacer(Modifier.width(8.dp));Text(if(isCompletedEdit)"保存修改" else "结束训练")}}},
-        contentWindowInsets=WindowInsets(0,0,0,0)
-    ){pad->
-        LazyColumn(Modifier.padding(pad),contentPadding=PaddingValues(bottom=92.dp)){
-            if(workout.notes.isNotBlank())item{Text(workout.notes,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp))}
-            if(exercises.isEmpty())item{Box(Modifier.fillMaxWidth().height(180.dp),contentAlignment=Alignment.Center){Text("添加第一个动作开始记录")}}
-            displayGroups.forEach{displayGroup->
-                val first=displayGroup.members.first()
-                val last=displayGroup.members.last()
-                val stateKey="${workout.id}:${displayGroup.key}"
-                val expanded=expandedActions[stateKey]?:true
-                val header:@Composable (Boolean)->Unit={embedded->
-                    ExerciseGroupHeader(
-                        members=displayGroup.members,
-                        repo=repo,
-                        settings=settings,
-                        expanded=expanded,
-                        onExpandedChange={expandedActions[stateKey]=it},
-                        onInsertBefore={onAddBefore(first)},
-                        onRemove={member->scope.launch{val snapshot=repo.deleteWorkoutExercise(member);undoHistory.record(UndoEntry("删除动作",{repo.restoreWorkoutExercise(snapshot)},{repo.deleteWorkoutExercise(snapshot.exercise)}))}},
-                        onCreateSuperset={scope.launch{repo.toggleSuperset(first)}},
-                        onExtendSuperset={scope.launch{repo.extendSuperset(last)}},
-                        onClearSuperset={first.supersetGroupId?.let{groupId->scope.launch{repo.clearSuperset(workout.id,groupId)}};Unit},
-                        embedded=embedded
-                    )
+        onUnitMenu={menuGroup=it},
+        hasUnitHeader=previous.isNotEmpty(),
+        unitHeader={group->
+            var expanded by remember(group.key){mutableStateOf(false)}
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                TextButton({expanded=!expanded},Modifier.weight(1f)){
+                    Text("上次 · "+previous.firstOrNull()?.text(settings.weightUnit).orEmpty(),style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
-                if(displayGroup.members.size>1)item(key="exercise-card-${displayGroup.key}"){
-                    Card(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp)){
-                        Column{
-                            header(true)
-                            if(expanded){
-                                HorizontalDivider(Modifier.padding(horizontal=12.dp))
-                                SupersetGroupContent(displayGroup.members,repo,settings,undoHistory,embedded=true)
-                            }
-                        }
-                    }
-                }else{
-                    if(expanded)stickyHeader(key="exercise-header-${displayGroup.key}"){header(false)}else item(key="exercise-header-${displayGroup.key}"){header(false)}
-                    if(expanded)item(key="exercise-content-${displayGroup.key}"){
-                        ExerciseGroupContent(displayGroup.members,repo,settings,undoHistory)
-                    }
-                }
+                TextButton({focus?.let{target->model.execute{repo.previousValues(workout.id,groupIds,target.setIndex,true)}}},enabled=previous.any{it.canFill}){Text("沿用上次")}
+            }
+            if(expanded)Column(Modifier.padding(horizontal=16.dp)){
+                previous.forEach{Text(it.text(settings.weightUnit),style=MaterialTheme.typography.bodySmall)}
+                Text("仅填入当前组空缺的重量和次数",style=MaterialTheme.typography.labelSmall)
+            }
+        },setDetails={set->scope.launch{detailsExercise=withContext(Dispatchers.IO){repo.recordExercise(set.workoutExerciseId)};details=set}},
+        onDeleteRound={deleteRound=it},onDelete={deleteSet=it})
+    if(sorting)WorkoutSortSheet(workbench.groups,sortBusy&&writeError==null,sortError?:writeError,{sorting=false},onRetry=if(writeError!=null)({model.retry()})else null){before,after->
+        sortBusy=true;sortError=null
+        model.execute{
+            try{
+                repo.reorderWorkoutUnits(workout.id,before,after)
+                withContext(Dispatchers.Main){undoHistory.record(UndoEntry("调整动作顺序",{repo.reorderWorkoutUnits(workout.id,after,before)},{repo.reorderWorkoutUnits(workout.id,before,after)}))}
+            }catch(e:IllegalArgumentException){withContext(Dispatchers.Main){sortError=e.message?:"动作列表已变化，请重新排序"}}
+            finally{withContext(Dispatchers.Main){sortBusy=false}}
+        }
+    }
+    menuGroup?.let{group->
+        val first=group.members.first();val last=group.members.last();val superset=group.members.size>1
+        val hasNext=workbench.exercises.any{it.orderIndex>last.orderIndex}
+        ModalBottomSheet(onDismissRequest={menuGroup=null},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)){
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text(if(superset)"超级组操作" else first.exerciseNameSnapshot,style=MaterialTheme.typography.titleLarge);if(superset)Text(group.members.joinToString(" ＋ "){it.exerciseNameSnapshot},style=MaterialTheme.typography.bodyMedium)};IconButton({menuGroup=null}){Icon(Icons.Default.Close,"关闭动作操作")}}
+                ActionMenuRow("调整顺序",Icons.Default.Reorder){model.retainSelection(workbench.selectedGroup?.key);menuGroup=null;sortError=null;sorting=true}
+                ActionMenuRow(if(superset)"将下一动作加入超级组" else "与下一动作组成超级组",Icons.Default.Link,enabled=hasNext){menuGroup=null;model.execute{if(superset)repo.extendSuperset(last)else repo.toggleSuperset(first)}}
+                if(!hasNext)Text("后面暂无可加入的动作",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                if(superset)ActionMenuRow("解除超级组",Icons.Default.LinkOff){menuGroup=null;model.execute{repo.clearSuperset(workout.id,requireNotNull(first.supersetGroupId))}}
+                ActionMenuRow("在此前添加动作",Icons.Default.Add){menuGroup=null;onAddBefore(first)}
+                HorizontalDivider()
+                Text(if(superset)"超级组统一步长" else "本动作重量步长",style=MaterialTheme.typography.labelLarge)
+                val steps=group.members.map{settings.weightSteps[it.exerciseId?:group.key]?:2.5}
+                if(steps.distinct().size>1)Text("当前各动作步长不同",style=MaterialTheme.typography.bodySmall)
+                FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf(0.5,1.0,1.25,2.5,5.0).forEach{step->FilterChip(steps.all{it==step},{model.execute{group.members.forEach{settingsRepository.setWeightStep(it.exerciseId?:group.key,step)}};menuGroup=null},{Text("${preciseNumber(UnitConversions.weightFromKg(step,settings.weightUnit))} ${settings.weightUnit}")})}}
+                HorizontalDivider()
+                group.members.forEach{member->ActionMenuRow(if(superset)"删除「${member.exerciseNameSnapshot}」" else "删除动作",Icons.Default.Delete,destructive=true){menuGroup=null;removeMember=member}}
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
-    if(editWorkout)WorkoutInfoDialog(workout,repo.dao,onClose={editWorkout=false}){updated->scope.launch{withContext(Dispatchers.IO){repo.dao.updateWorkout(updated)};onWorkoutUpdated(updated);editWorkout=false}}
-}
-
-@Composable private fun ExerciseGroupHeader(
-    members:List<WorkoutExerciseEntity>,
-    repo:FitLogRepository,
-    settings:UserSettings,
-    expanded:Boolean,
-    onExpandedChange:(Boolean)->Unit,
-    onInsertBefore:()->Unit,
-    onRemove:(WorkoutExerciseEntity)->Unit,
-    onCreateSuperset:()->Unit,
-    onExtendSuperset:()->Unit,
-    onClearSuperset:()->Unit,
-    embedded:Boolean=false
-){
-    val primary=members.first()
-    val sets by repo.dao.setsForExercises(members.map{it.id}).collectAsStateWithLifecycle(emptyList())
-    var last by remember{mutableStateOf<LastExerciseSession?>(null)};var best by remember{mutableStateOf<ExerciseHistoryBest?>(null)};var exercise by remember{mutableStateOf<ExerciseEntity?>(null)};var supersetLast by remember{mutableStateOf<List<Pair<String,LastExerciseSession?>>>(emptyList())};var menu by remember{mutableStateOf(false)};val weightUnit=settings.weightUnit
-    val isSuperset=members.size>1
-    LaunchedEffect(members.map{it.id}){if(!isSuperset)primary.exerciseId?.let{id->withContext(Dispatchers.IO){exercise=repo.dao.exercise(id);last=repo.dao.lastExerciseSession(id);best=repo.dao.exerciseHistoryBest(id)}}else supersetLast=withContext(Dispatchers.IO){members.map{member->member.exerciseNameSnapshot to member.exerciseId?.let{repo.dao.lastExerciseSession(it)}}}}
-    fun shown(value:Double?)=value?.let{UnitConversions.oneDecimal(UnitConversions.weightFromKg(it,weightUnit))}
-    val completedRounds=if(isSuperset)sets.groupBy{it.setIndex}.count{(_,round)->round.size==members.size&&round.all{it.completed}}else sets.count{it.completed}
-    val totalRounds=if(isSuperset)sets.maxOfOrNull{it.setIndex}?:0 else sets.size
-    val content:@Composable ()->Unit={
-        Column(Modifier.padding(12.dp)){Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f).clickable{onExpandedChange(!expanded)}){
-            Row(verticalAlignment=Alignment.CenterVertically){
-                Text(if(isSuperset)"超级组 · ${members.size} 个动作" else primary.exerciseNameSnapshot,style=MaterialTheme.typography.titleMedium,maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.weight(1f))
-                if(isSuperset)Icon(Icons.Default.Link,null,tint=MaterialTheme.colorScheme.primary)
-            }
-            val muscles=members.map{it.muscleSnapshot}.filter{it.isNotBlank()}.distinct().joinToString("，")
-            if(isSuperset)Text(members.joinToString(" ＋ "){it.exerciseNameSnapshot},style=MaterialTheme.typography.bodyMedium,maxLines=2,overflow=TextOverflow.Ellipsis)
-            Text(if(isSuperset)"$muscles · $completedRounds/$totalRounds 轮已完成" else if(expanded)primary.muscleSnapshot else "${primary.muscleSnapshot} · $completedRounds/$totalRounds 组已完成",style=MaterialTheme.typography.bodySmall)
-            if(expanded&&!isSuperset)last?.let{if(exercise?.bodyweight==true){Text("上次 ${LocalDate.ofEpochDay(it.dateEpochDay)} · ${it.setCount}组/${it.totalReps}次",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)}else{Text("上次 ${LocalDate.ofEpochDay(it.dateEpochDay)} · ${it.setCount}组/${it.totalReps}次 · 末组 ${shown(it.lastWeightKg)?:"—"}$weightUnit",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary);Text("上次最佳 1RM ${shown(it.bestOneRm)?:"—"}$weightUnit · 历史最高 ${shown(best?.maxWeightKg)?:"—"}$weightUnit / 1RM ${shown(best?.maxOneRm)?:"—"}$weightUnit",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)}}
-            if(expanded&&isSuperset)supersetLast.forEach{(name,session)->Text("$name：${session?.let{"上次 ${LocalDate.ofEpochDay(it.dateEpochDay)} · ${it.setCount}组/${it.totalReps}次"}?:"暂无上次训练"}",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary,maxLines=1,overflow=TextOverflow.Ellipsis)}
-        };IconButton({onExpandedChange(!expanded)}){Icon(if(expanded)Icons.Default.ExpandLess else Icons.Default.ExpandMore,if(expanded)"折叠动作" else "展开动作")};Box{IconButton({menu=true}){Icon(Icons.Default.MoreVert,"动作操作")};DropdownMenu(menu,{menu=false}){
-            DropdownMenuItem({Text(if(isSuperset)"在超级组前添加动作" else "在此前添加动作")},{menu=false;onInsertBefore()},leadingIcon={Icon(Icons.AutoMirrored.Filled.PlaylistAdd,null)})
-            if(isSuperset){
-                DropdownMenuItem({Text("将下一动作加入超级组")},{menu=false;onExtendSuperset()},leadingIcon={Icon(Icons.Default.AddLink,null)})
-                DropdownMenuItem({Text("取消整个超级组")},{menu=false;onClearSuperset()},leadingIcon={Icon(Icons.Default.LinkOff,null)})
-                members.forEach{member->DropdownMenuItem({Text("删除「${member.exerciseNameSnapshot}」")},{menu=false;onRemove(member)},leadingIcon={Icon(Icons.Default.Delete,null)})}
-            }else{
-                DropdownMenuItem({Text("与下一动作组成超级组")},{menu=false;onCreateSuperset()},leadingIcon={Icon(Icons.Default.Link,null)})
-                DropdownMenuItem({Text("删除动作")},{menu=false;onRemove(primary)},leadingIcon={Icon(Icons.Default.Delete,null)})
-            }
-        }}}
+    removeMember?.let{member->AlertDialog(onDismissRequest={removeMember=null},title={Text("删除「${member.exerciseNameSnapshot}」？")},text={Text("删除其全部训练组，可通过顶部撤销恢复。")},confirmButton={TextButton({removeMember=null;model.execute{val snapshot=repo.deleteWorkoutExercise(member);withContext(Dispatchers.Main){undoHistory.record(UndoEntry("删除动作",{repo.restoreWorkoutExercise(snapshot)},{repo.deleteWorkoutExercise(snapshot.exercise)}))}}}){Text("删除")}},dismissButton={TextButton({removeMember=null}){Text("取消")}})}
+    if(editWorkout)WorkoutInfoDialog(workout,repo.dao,onClose={editWorkout=false}){updated->model.execute{repo.dao.updateWorkout(updated);withContext(Dispatchers.Main){onWorkoutUpdated(updated);editWorkout=false}}}
+    details?.let{set->SetDetailsDialog(set,settings.weightUnit,detailsExercise,set.bodyweightSnapshotKg,onClose={details=null}){updated->
+        model.execute{repo.updateSetDetails(updated);withContext(Dispatchers.Main){details=null}}
+    }}
+    deleteRound?.let{round->AlertDialog(onDismissRequest={deleteRound=null},title={Text("删除这一轮？")},confirmButton={TextButton({
+        deleteRound=null;model.execute{repo.deleteSetRound(round);withContext(Dispatchers.Main){undoHistory.record(UndoEntry("删除轮次",{repo.restoreSetRound(round)},{repo.deleteSetRound(round)}))}}
+    }){Text("删除")}},dismissButton={TextButton({deleteRound=null}){Text("取消")}})}
+    deleteSet?.let{set->AlertDialog(onDismissRequest={deleteSet=null},title={Text("删除这组记录？")},text={Text("删除后可以撤销，超级组会删除本轮全部动作。")},confirmButton={TextButton({
+        deleteSet=null;model.execute {
+            val exercise=repo.dao.workoutExercise(set.workoutExerciseId)
+            if(exercise?.supersetGroupId!=null) {
+                val snapshot=repo.deleteSupersetRound(workout.id,exercise.supersetGroupId,set.setIndex)
+                withContext(Dispatchers.Main){undoHistory.record(UndoEntry("删除超级组轮次",{repo.restoreSupersetRound(snapshot)},{repo.deleteSupersetRound(workout.id,exercise.supersetGroupId,set.setIndex)}))}
+            }else repo.deleteSet(set.id)?.let{snapshot->withContext(Dispatchers.Main){undoHistory.record(UndoEntry("删除训练组",{repo.restoreSet(snapshot)},{repo.deleteSet(snapshot.id)}))}}
+            repo.refreshIntervalAnchor(workout.id)
         }
-    }
-    if(embedded)content()else Surface(color=MaterialTheme.colorScheme.background){
-        Card(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,top=6.dp,bottom=if(expanded)2.dp else 6.dp)){content()}
-    }
-}
-
-@Composable private fun ExerciseGroupContent(members:List<WorkoutExerciseEntity>,repo:FitLogRepository,settings:UserSettings,undoHistory:UndoHistory){
-    if(members.size>1) {
-        SupersetGroupContent(members,repo,settings,undoHistory)
-        return
-    }
-    Card(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,top=2.dp,bottom=6.dp)){
-        Column(Modifier.padding(12.dp)){
-            ExerciseMemberContent(members.single(),repo,settings,undoHistory,false)
-        }
-    }
-}
-
-private data class SupersetInputDraft(val weight:String,val reps:String)
-
-@Composable private fun SupersetGroupContent(members:List<WorkoutExerciseEntity>,repo:FitLogRepository,settings:UserSettings,undoHistory:UndoHistory,embedded:Boolean=false){
-    val groupId=members.first().supersetGroupId?:return
-    val workoutId=members.first().workoutId
-    val sets by repo.dao.setsForExercises(members.map{it.id}).collectAsStateWithLifecycle(emptyList())
-    var exerciseByMember by remember{mutableStateOf<Map<Long,ExerciseEntity?>>(emptyMap())}
-    val drafts=remember{mutableStateMapOf<Long,SupersetInputDraft>()}
-    val errors=remember{mutableStateMapOf<Int,String>()}
-    val scope=rememberCoroutineScope()
-    LaunchedEffect(groupId,members.map{it.id}) {
-        withContext(Dispatchers.IO){repo.synchronizeSuperset(workoutId,groupId)}
-        exerciseByMember=withContext(Dispatchers.IO){members.associate{member->member.id to member.exerciseId?.let{repo.dao.exercise(it)}}}
-    }
-    LaunchedEffect(sets,settings.weightUnit) {
-        sets.forEach{set->
-            drafts.putIfAbsent(
-                set.id,
-                SupersetInputDraft(
-                    set.weightKg?.let{UnitConversions.oneDecimal(UnitConversions.weightFromKg(it,settings.weightUnit)).toString()}?:"",
-                    set.reps?.toString()?:""
-                )
-            )
-        }
-        val liveIds=sets.mapTo(mutableSetOf()){it.id}
-        drafts.keys.filter{it !in liveIds}.forEach{drafts.remove(it)}
-    }
-    val setsByMember=sets.groupBy{it.workoutExerciseId}
-    val roundCount=sets.maxOfOrNull{it.setIndex}?:0
-    val content:@Composable ()->Unit={
-        Column(Modifier.padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(roundCount==0)Text("尚未添加超级组轮次",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(vertical=12.dp))
-            (1..roundCount).forEach{roundIndex->
-                val roundSets=members.mapNotNull{member->setsByMember[member.id].orEmpty().firstOrNull{it.setIndex==roundIndex}}
-                if(roundSets.size==members.size)key("$groupId-round-$roundIndex"){
-                    val completed=roundSets.all{it.completed}
-                    val groupTime=roundSets.lastOrNull{it.groupTimeSeconds!=null}?.groupTimeSeconds
-                    Surface(tonalElevation=1.dp,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth()){
-                        Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                Text("第 $roundIndex 轮",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
-                                Surface(shape=MaterialTheme.shapes.small,color=MaterialTheme.colorScheme.secondaryContainer){Text("超级组",style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(horizontal=8.dp,vertical=4.dp))}
-                                if(roundCount>1)IconButton({scope.launch{val snapshot=repo.deleteSupersetRound(workoutId,groupId,roundIndex);undoHistory.record(UndoEntry("删除超级组第 $roundIndex 轮",{repo.restoreSupersetRound(snapshot)},{repo.deleteSupersetRound(snapshot.workoutId,snapshot.groupId,snapshot.sets.first().setIndex)}))}},Modifier.size(40.dp)){Icon(Icons.Default.Delete,"删除第 $roundIndex 轮")}
-                            }
-                            members.forEachIndexed{memberIndex,member->
-                                val set=roundSets[memberIndex]
-                                val fallback=SupersetInputDraft(
-                                    set.weightKg?.let{UnitConversions.oneDecimal(UnitConversions.weightFromKg(it,settings.weightUnit)).toString()}?:"",
-                                    set.reps?.toString()?:""
-                                )
-                                SupersetMemberInput(
-                                    member=member,
-                                    set=set,
-                                    exercise=exerciseByMember[member.id],
-                                    draft=drafts[set.id]?:fallback,
-                                    weightUnit=settings.weightUnit,
-                                    repo=repo,
-                                    onDraftChange={drafts[set.id]=it}
-                                )
-                                if(memberIndex<members.lastIndex)HorizontalDivider()
-                            }
-                            errors[roundIndex]?.let{Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
-                            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                Text("组时间 ${groupTime.groupTimeText()}",style=MaterialTheme.typography.bodySmall,modifier=Modifier.weight(1f))
-                                Text(if(completed)"本轮已完成" else "完成本轮",style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                Checkbox(
-                                    checked=completed,
-                                    onCheckedChange={checked->
-                                        val inputs=roundSets.map{set->
-                                            val draft=drafts[set.id]
-                                            SupersetSetInput(
-                                                set.id,
-                                                if(draft!=null)draft.weight.toDoubleOrNull()?.let{UnitConversions.weightToKg(it,settings.weightUnit)}else set.weightKg,
-                                                if(draft!=null)draft.reps.toIntOrNull()else set.reps
-                                            )
-                                        }
-                                        scope.launch(Dispatchers.IO){
-                                            val error=repo.completeSupersetRound(workoutId,groupId,roundIndex,inputs,checked)
-                                            withContext(Dispatchers.Main){if(error==null)errors.remove(roundIndex)else errors[roundIndex]=error}
-                                        }
-                                    },
-                                    modifier=Modifier.testTag("superset-round-$roundIndex-complete")
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            FilledTonalButton({scope.launch(Dispatchers.IO){repo.addSupersetRound(workoutId,groupId)}},Modifier.fillMaxWidth()){
-                Icon(Icons.Default.Add,null)
-                Text("新增一轮（全部 ${members.size} 个动作）")
-            }
-        }
-    }
-    if(embedded)content()else Card(Modifier.fillMaxWidth().padding(start=12.dp,end=12.dp,top=2.dp,bottom=6.dp)){content()}
-}
-
-@Composable private fun SupersetMemberInput(
-    member:WorkoutExerciseEntity,
-    set:TrainingSetEntity,
-    exercise:ExerciseEntity?,
-    draft:SupersetInputDraft,
-    weightUnit:String,
-    repo:FitLogRepository,
-    onDraftChange:(SupersetInputDraft)->Unit
-){
-    val bodyweight=exercise?.bodyweight==true||member.recordTypeSnapshot=="自重×次数"
-    val weightStep=UnitConversions.weightFromKg(2.5,weightUnit)
-    LaunchedEffect(draft.weight,draft.reps,set.id,weightUnit) {
-        val storedWeight=if(bodyweight)null else draft.weight.toDoubleOrNull()?.let{UnitConversions.weightToKg(it,weightUnit)}
-        val storedReps=draft.reps.toIntOrNull()
-        if(storedWeight==set.weightKg&&storedReps==set.reps)return@LaunchedEffect
-        delay(300)
-        repo.markSetStarted(set.id)
-        val latest=repo.dao.trainingSet(set.id)?:return@LaunchedEffect
-        repo.updateSet(latest.copy(weightKg=storedWeight,reps=storedReps,setType="超级组",rir=null,rpe=null))
-    }
-    Column(Modifier.fillMaxWidth().padding(vertical=2.dp)){
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text(member.exerciseNameSnapshot,style=MaterialTheme.typography.titleSmall,modifier=Modifier.weight(1f))
-            Text(member.muscleSnapshot,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            if(!bodyweight){
-                OutlinedTextField(
-                    value=draft.weight,
-                    onValueChange={onDraftChange(draft.copy(weight=it.filter{c->c.isDigit()||c=='.'}))},
-                    label={Text(if(exercise?.weightedExercise==true)"额外负重 $weightUnit" else "重量 $weightUnit")},
-                    singleLine=true,
-                    keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),
-                    modifier=Modifier.weight(1.15f).testTag("superset-${member.id}-${set.setIndex}-weight")
-                )
-                VerticalStepper(
-                    onPlus={onDraftChange(draft.copy(weight=UnitConversions.oneDecimal((draft.weight.toDoubleOrNull()?:0.0)+weightStep).toString()))},
-                    onMinus={onDraftChange(draft.copy(weight=UnitConversions.oneDecimal(((draft.weight.toDoubleOrNull()?:0.0)-weightStep).coerceAtLeast(0.0)).toString()))},
-                    label="${member.exerciseNameSnapshot}重量"
-                )
-                Text("×",style=MaterialTheme.typography.titleMedium)
-            } else Text("自重 ×",style=MaterialTheme.typography.bodyMedium)
-            OutlinedTextField(
-                value=draft.reps,
-                onValueChange={onDraftChange(draft.copy(reps=it.filter(Char::isDigit)))},
-                label={Text("次数")},
-                singleLine=true,
-                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),
-                modifier=Modifier.weight(1f).testTag("superset-${member.id}-${set.setIndex}-reps")
-            )
-            VerticalStepper(
-                onPlus={onDraftChange(draft.copy(reps=((draft.reps.toIntOrNull()?:0)+1).toString()))},
-                onMinus={onDraftChange(draft.copy(reps=((draft.reps.toIntOrNull()?:0)-1).coerceAtLeast(0).toString()))},
-                label="${member.exerciseNameSnapshot}次数"
-            )
-        }
-    }
-}
-
-@Composable private fun ExerciseMemberContent(we:WorkoutExerciseEntity,repo:FitLogRepository,settings:UserSettings,undoHistory:UndoHistory,inSuperset:Boolean){
-    val sets by repo.dao.sets(we.id).collectAsStateWithLifecycle(emptyList())
-    val latestBody by repo.dao.latestBody().collectAsStateWithLifecycle(null)
-    val scope=rememberCoroutineScope()
-    var exercise by remember{mutableStateOf<ExerciseEntity?>(null)}
-    LaunchedEffect(we.exerciseId){exercise=we.exerciseId?.let{withContext(Dispatchers.IO){repo.dao.exercise(it)}}}
-    sets.filter{settings.showWarmup||it.setType!="热身组"}.forEach{s->key(s.id){TrainingSetRow(s,repo,settings.weightUnit,exercise,latestBody?.weightKg,undoHistory)}}
-    FilledTonalButton({scope.launch(Dispatchers.IO){repo.addSet(we.id,0)}},Modifier.fillMaxWidth()){
-        Icon(Icons.Default.Add,null)
-        Text(if(inSuperset)"为「${we.exerciseNameSnapshot}」添加一组" else "添加一组",maxLines=1,overflow=TextOverflow.Ellipsis)
-    }
-}
-
-@Composable private fun TrainingSetRow(set:TrainingSetEntity,repo:FitLogRepository,weightUnit:String,exercise:ExerciseEntity?,latestBodyKg:Double?,undoHistory:UndoHistory){
-    val scope=rememberCoroutineScope();val rounds by repo.dao.setRounds(set.id).collectAsStateWithLifecycle(emptyList());var weight by remember(set.id,weightUnit){mutableStateOf(set.weightKg?.let{UnitConversions.oneDecimal(UnitConversions.weightFromKg(it,weightUnit)).toString()}?:"")};var reps by remember(set.id){mutableStateOf(set.reps?.toString()?:"")};var weightFocused by remember(set.id){mutableStateOf(false)};var repsFocused by remember(set.id){mutableStateOf(false)};var details by remember{mutableStateOf(false)};var typeMenu by remember{mutableStateOf(false)}
-    val multi=set.setType in listOf("递增组","递减组")
-    val weightStep=UnitConversions.weightFromKg(2.5,weightUnit)
-    fun save(w:String=weight,r:String=reps,type:String=set.setType,start:Boolean=false){scope.launch(Dispatchers.IO){if(start)repo.markSetStarted(set.id);val stored=w.toDoubleOrNull()?.let{UnitConversions.weightToKg(it,weightUnit)};repo.updateSet(set.copy(weightKg=stored,extraLoadKg=if(exercise?.weightedExercise==true)stored else set.extraLoadKg,reps=r.toIntOrNull(),rir=null,rpe=null,setType=type));if(type in listOf("递增组","递减组")&&repo.dao.setRoundsOnce(set.id).isEmpty())repo.addSetRound(set.id,copyParent=true)}}
-    fun remove(){scope.launch{repo.deleteSet(set.id)?.let{deleted->undoHistory.record(UndoEntry("删除训练组",{repo.restoreSet(deleted)},{repo.deleteSet(deleted.id)}))}}}
-    LaunchedEffect(set.weightKg,weightUnit){if(!weightFocused)weight=set.weightKg?.let{UnitConversions.oneDecimal(UnitConversions.weightFromKg(it,weightUnit)).toString()}?:""}
-    LaunchedEffect(set.reps){if(!repsFocused)reps=set.reps?.toString()?:""}
-    LaunchedEffect(weight,reps,weightFocused,repsFocused){if(weightFocused||repsFocused){delay(300);val stored=weight.toDoubleOrNull()?.let{UnitConversions.weightToKg(it,weightUnit)};repo.markSetStarted(set.id);repo.updateSet(set.copy(weightKg=stored,extraLoadKg=if(exercise?.weightedExercise==true)stored else set.extraLoadKg,reps=reps.toIntOrNull(),rir=null,rpe=null))}}
-    val screenWidthPx=with(LocalDensity.current){LocalConfiguration.current.screenWidthDp.dp.toPx()}
-    val dismiss=rememberSwipeToDismissBoxState(
-        confirmValueChange={value->if(value==SwipeToDismissBoxValue.EndToStart)remove();false},
-        positionalThreshold={InteractionThresholds.destructiveSwipe(screenWidthPx)}
-    )
-    SwipeToDismissBox(state=dismiss,enableDismissFromStartToEnd=false,backgroundContent={Box(Modifier.fillMaxSize().padding(12.dp),contentAlignment=Alignment.CenterEnd){Icon(Icons.Default.Delete,"左滑超过三分之二删除组",tint=MaterialTheme.colorScheme.error)}},content={
-        Surface(tonalElevation=1.dp,shape=MaterialTheme.shapes.medium,modifier=Modifier.fillMaxWidth().padding(vertical=4.dp)){
-            Column(Modifier.fillMaxWidth().padding(8.dp)){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    Text("${set.setIndex}",Modifier.width(20.dp))
-                    Box{AssistChip({typeMenu=true},{Text(set.setType.removeSuffix("组"))});DropdownMenu(typeMenu,{typeMenu=false}){listOf("热身组","正式组","递增组","递减组","顶组","补量组","失败组","测试组").forEach{type->DropdownMenuItem({Text(type)},{save(type=type);typeMenu=false})}}}
-                    Text(if(multi)"${rounds.size} 轮" else if(exercise?.bodyweight==true)"次数" else "重量与次数",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
-                    IconButton({scope.launch(Dispatchers.IO){repo.addSet(set.workoutExerciseId,0,set.setIndex)}},Modifier.size(36.dp)){Icon(Icons.AutoMirrored.Filled.PlaylistAdd,"在第 ${set.setIndex} 组前添加一组")}
-                    Checkbox(set.completed,{scope.launch(Dispatchers.IO){repo.markSetCompleted(set.id,it)}})
-                }
-                if(!multi)Row(Modifier.fillMaxWidth().padding(start=26.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    if(exercise?.bodyweight!=true){
-                    OutlinedTextField(weight,{v->weight=v.filter{it.isDigit()||it=='.'}},label={Text(if(exercise?.weightedExercise==true)"额外负重 $weightUnit" else "重量 $weightUnit")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.weight(1.2f).testTag("set-weight").onFocusChanged{state->val was=weightFocused;weightFocused=state.isFocused;if(was&&!state.isFocused)save(start=true)})
-                    VerticalStepper({val v=((weight.toDoubleOrNull()?:0.0)+weightStep).coerceAtLeast(0.0);weight=UnitConversions.oneDecimal(v).toString();save(w=weight,start=true)},{val v=((weight.toDoubleOrNull()?:0.0)-weightStep).coerceAtLeast(0.0);weight=UnitConversions.oneDecimal(v).toString();save(w=weight,start=true)},"重量")
-                    }
-                    OutlinedTextField(reps,{v->reps=v.filter{it.isDigit()}},label={Text("次数")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.weight(1f).testTag("set-reps").onFocusChanged{state->val was=repsFocused;repsFocused=state.isFocused;if(was&&!state.isFocused)save(start=true)})
-                    VerticalStepper({reps=((reps.toIntOrNull()?:0)+1).toString();save(r=reps,start=true)},{reps=((reps.toIntOrNull()?:0)-1).coerceAtLeast(0).toString();save(r=reps,start=true)},"次数")
-                }
-                if(multi)RoundEditor(set,rounds,repo,weightUnit,exercise?.bodyweight==true,undoHistory)
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    val flags=buildList{
-                        add("组时间 ${set.groupTimeSeconds.groupTimeText()}")
-                        if(exercise?.perSideWeight==true)add("每侧")
-                        if(set.belt)add("腰带")
-                        if(set.protectiveGear)add("护具")
-                        if(exercise?.weightedExercise==true)add("负重动作")
-                        if(exercise?.bodyweight==true)add("自重动作")
-                    }
-                    Text(flags.joinToString(" · "),style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(start=26.dp).weight(1f),maxLines=2)
-                    IconButton({details=true}){Icon(Icons.Default.Tune,"组详情")}
-                }
-            }
-        }
-    })
-    if(details)SetDetailsDialog(set,weightUnit,exercise,latestBodyKg,onClose={details=false}){updated->scope.launch(Dispatchers.IO){repo.updateSet(updated.copy(rir=null,rpe=null));withContext(Dispatchers.Main){details=false}}}
-}
-
-@Composable private fun VerticalStepper(onPlus:()->Unit,onMinus:()->Unit,label:String){
-    Column(Modifier.width(34.dp),horizontalAlignment=Alignment.CenterHorizontally){
-        IconButton(onPlus,Modifier.size(34.dp)){Icon(Icons.Default.Add,"增加$label")}
-        IconButton(onMinus,Modifier.size(34.dp)){Icon(Icons.Default.Remove,"减少$label")}
-    }
-}
-
-@Composable private fun RoundEditor(set:TrainingSetEntity,rounds:List<TrainingSetRoundEntity>,repo:FitLogRepository,weightUnit:String,bodyweight:Boolean,undoHistory:UndoHistory){
-    val scope=rememberCoroutineScope()
-    Column(Modifier.fillMaxWidth().padding(start=26.dp,top=4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-        rounds.forEach{round->
-            key(round.id){RoundEditorRow(set,round,rounds.size,repo,weightUnit,bodyweight,undoHistory)}
-        }
-        TextButton({scope.launch(Dispatchers.IO){repo.addSetRound(set.id)}}){Icon(Icons.Default.Add,null);Text("增加一轮")}
-    }
-}
-
-@Composable private fun RoundEditorRow(set:TrainingSetEntity,round:TrainingSetRoundEntity,roundCount:Int,repo:FitLogRepository,weightUnit:String,bodyweight:Boolean,undoHistory:UndoHistory){
-    val scope=rememberCoroutineScope()
-    var weight by remember(round.id,weightUnit){mutableStateOf(round.weightKg?.let{UnitConversions.oneDecimal(UnitConversions.weightFromKg(it,weightUnit)).toString()}?:"")}
-    var reps by remember(round.id){mutableStateOf(round.reps?.toString()?:"")}
-    var weightFocused by remember(round.id){mutableStateOf(false)};var repsFocused by remember(round.id){mutableStateOf(false)}
-    val step=UnitConversions.weightFromKg(2.5,weightUnit)
-    suspend fun persist(){repo.markSetStarted(set.id);repo.updateSetRound(round.copy(weightKg=weight.toDoubleOrNull()?.let{UnitConversions.weightToKg(it,weightUnit)},reps=reps.toIntOrNull()))}
-    LaunchedEffect(round.weightKg,weightUnit){if(!weightFocused)weight=round.weightKg?.let{UnitConversions.oneDecimal(UnitConversions.weightFromKg(it,weightUnit)).toString()}?:""}
-    LaunchedEffect(round.reps){if(!repsFocused)reps=round.reps?.toString()?:""}
-    LaunchedEffect(weight,reps,weightFocused,repsFocused){if(weightFocused||repsFocused){delay(300);persist()}}
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-        Text("第 ${round.roundIndex} 轮",Modifier.weight(1f),style=MaterialTheme.typography.labelMedium)
-        if(roundCount>1)IconButton({scope.launch{repo.deleteSetRound(round);undoHistory.record(UndoEntry("删除轮次",{repo.restoreSetRound(round)},{repo.deleteSetRound(round)}))}}){Icon(Icons.Default.Close,"删除轮次")}
-    }
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
-        if(!bodyweight){OutlinedTextField(weight,{weight=it.filter{c->c.isDigit()||c=='.'}},label={Text(if(round.roundIndex==1&&set.setType=="递增组")"起始重量" else "重量")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.weight(1f).onFocusChanged{state->val was=weightFocused;weightFocused=state.isFocused;if(was&&!state.isFocused)scope.launch{persist()}});VerticalStepper({weight=UnitConversions.oneDecimal((weight.toDoubleOrNull()?:0.0)+step).toString();scope.launch{persist()}},{weight=UnitConversions.oneDecimal(((weight.toDoubleOrNull()?:0.0)-step).coerceAtLeast(0.0)).toString();scope.launch{persist()}},"轮次重量")}
-        OutlinedTextField(reps,{reps=it.filter(Char::isDigit)},label={Text("次数")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number),modifier=Modifier.weight(.8f).onFocusChanged{state->val was=repsFocused;repsFocused=state.isFocused;if(was&&!state.isFocused)scope.launch{persist()}})
-        VerticalStepper({reps=((reps.toIntOrNull()?:0)+1).toString();scope.launch{persist()}},{reps=((reps.toIntOrNull()?:0)-1).coerceAtLeast(0).toString();scope.launch{persist()}},"轮次次数")
-    }
+    }){Text("删除")}},dismissButton={TextButton({deleteSet=null}){Text("取消")}})}
 }
 
 @Composable private fun SetDetailsDialog(initial:TrainingSetEntity,weightUnit:String,exercise:ExerciseEntity?,latestBodyKg:Double?,onClose:()->Unit,onSave:(TrainingSetEntity)->Unit){
@@ -531,19 +246,60 @@ private data class SupersetInputDraft(val weight:String,val reps:String)
 
 @Composable private fun ToggleRow(label:String,value:Boolean,onChange:(Boolean)->Unit){Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(label,Modifier.weight(1f));Switch(value,onChange)}}
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun WorkoutInfoDialog(initial:WorkoutEntity?,dao:FitLogDao,onClose:()->Unit,onSave:(WorkoutEntity)->Unit){
     val base=initial?:WorkoutEntity(dateEpochDay=LocalDate.now().toEpochDay(),startedAt=System.currentTimeMillis())
-    val options by dao.lookupOptions(LookupTypes.TRAINING_PART).collectAsStateWithLifecycle(emptyList());var date by remember{mutableStateOf(LocalDate.ofEpochDay(base.dateEpochDay).toString())};var selected by remember(base.id){mutableStateOf(base.bodyParts.split('、','＋',',').map{it.trim()}.filter{it.isNotBlank()}.toSet())};var notes by remember{mutableStateOf(base.notes)};var manage by remember{mutableStateOf(false)}
+    var manage by remember{mutableStateOf(false)}
+    var options by remember(dao){mutableStateOf<List<LookupOptionEntity>>(emptyList())}
+    LaunchedEffect(dao,manage){options=withContext(Dispatchers.IO){dao.lookupOptionsOnce(LookupTypes.TRAINING_PART).filter{!it.deleted}}}
+    var date by remember{mutableStateOf(LocalDate.ofEpochDay(base.dateEpochDay).toString())}
+    var selected by remember(base.id){mutableStateOf(base.bodyParts.split('、','＋',',').map{it.trim()}.filter{it.isNotBlank()}.toSet())}
+    var notes by remember{mutableStateOf(base.notes)}
     val parsed=runCatching{LocalDate.parse(date).toEpochDay()}.getOrNull()
-    AlertDialog(onDismissRequest=onClose,title={Text(if(initial==null)"开始空白训练" else "编辑训练资料")},text={LazyColumn{item{OutlinedTextField(date,{date=it},label={Text("日期 YYYY-MM-DD*")},singleLine=true,modifier=Modifier.fillMaxWidth());Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("训练部位（可多选）",Modifier.weight(1f));IconButton({manage=true}){Icon(Icons.Default.Settings,"管理训练部位")}};Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){options.forEach{option->FilterChip(option.name in selected,{selected=if(option.name in selected)selected-option.name else selected+option.name},{Text(option.name)},modifier=Modifier.testTag("workout-part-${option.name}"))}};Text("训练名称：${selected.joinToString("＋").ifBlank{"请选择训练部位"}}",style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(vertical=8.dp));OutlinedTextField(notes,{notes=it},label={Text("备注")},minLines=2,modifier=Modifier.fillMaxWidth())}}},confirmButton={TextButton({parsed?.let{day->val ordered=options.map{it.name}.filter{it in selected};onSave(base.copy(dateEpochDay=day,name=ordered.joinToString("＋"),bodyParts=ordered.joinToString("、"),notes=notes.trim(),readiness=null))}},enabled=parsed!=null&&selected.isNotEmpty()){Text(if(initial==null)"开始" else "保存")}},dismissButton={TextButton(onClose){Text("取消")}})
+    AlertDialog(onDismissRequest=onClose,title={Text(if(initial==null)"开始空白训练" else "编辑训练资料")},text={
+        LazyColumn(Modifier.heightIn(max=420.dp).testTag("workout-info-scroll"),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            item("date"){OutlinedTextField(date,{date=it},label={Text("日期 YYYY-MM-DD*")},singleLine=true,modifier=Modifier.fillMaxWidth())}
+            item("part-label"){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("训练部位（可多选）",Modifier.weight(1f))
+                    IconButton({manage=true}){Icon(Icons.Default.Settings,"管理训练部位")}
+                }
+            }
+            item("parts"){
+                FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    options.forEach{option->FilterChip(option.name in selected,
+                        {selected=if(option.name in selected)selected-option.name else selected+option.name},
+                        {Text(option.name)},modifier=Modifier.testTag("workout-part-${option.name}"))}
+                }
+            }
+            item("name"){Text("训练名称：${selected.joinToString("＋").ifBlank{"请选择训练部位"}}",style=MaterialTheme.typography.bodyMedium)}
+            item("notes"){OutlinedTextField(notes,{notes=it},label={Text("备注")},minLines=2,modifier=Modifier.fillMaxWidth())}
+        }
+    },confirmButton={TextButton({parsed?.let{day->
+        val ordered=options.map{it.name}.filter{it in selected}
+        onSave(base.copy(dateEpochDay=day,name=ordered.joinToString("＋"),bodyParts=ordered.joinToString("、"),notes=notes.trim(),readiness=null))
+    }},enabled=parsed!=null&&selected.isNotEmpty()){Text(if(initial==null)"开始" else "保存")}},dismissButton={TextButton(onClose){Text("取消")}})
     if(manage)LookupOptionsDialog(dao,LookupTypes.TRAINING_PART,"训练部位"){manage=false}
 }
 
 @Composable private fun WorkoutDetailDialog(workout:WorkoutEntity,dao:FitLogDao,onClose:()->Unit,onSaveTemplate:()->Unit,onModify:()->Unit){
     var exercises by remember{mutableStateOf<List<WorkoutExerciseEntity>>(emptyList())};var sets by remember{mutableStateOf<List<TrainingSetEntity>>(emptyList())}
     var rows by remember{mutableStateOf<List<com.fitlog.offline.domain.TrainingRecordRow>>(emptyList())}
-    LaunchedEffect(workout.id){withContext(Dispatchers.IO){val exerciseRows=dao.workoutExercisesOnce(workout.id);val setRows=exerciseRows.flatMap{dao.setsOnce(it.id)};exercises=exerciseRows;sets=setRows;rows=TrainingRecordRows.build(listOf(workout),exerciseRows,setRows,setRows.flatMap{dao.setRoundsOnce(it.id)})}}
-    AlertDialog(onDismissRequest=onClose,title={Text(workout.name)},text={LazyColumn(Modifier.heightIn(max=520.dp)){item{val formal=TrainingCalculations.formalDurationSeconds(workout,sets);Text("${LocalDate.ofEpochDay(workout.dateEpochDay)} · 总时长 ${workout.durationSeconds/60} 分钟 · 正式 ${formal?.div(60)?.let{"$it 分钟"}?:"暂无"}");if(workout.notes.isNotBlank())Text(workout.notes,Modifier.padding(top=4.dp));Text("组时间为两组结束之间的时间，包含组间歇与做组时间。",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant);HorizontalDivider(Modifier.padding(vertical=8.dp))};if(exercises.isEmpty())item{Text("本次训练没有动作记录")}else items(exercises,key={it.id}){exercise->Column(Modifier.fillMaxWidth().padding(vertical=8.dp)){val repsOnly=exercise.recordTypeSnapshot=="自重×次数";Row(verticalAlignment=Alignment.CenterVertically){Text(exercise.exerciseNameSnapshot,style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f));if(exercise.supersetGroupId!=null)AssistChip({}, {Text("超级组")})};val exerciseRows=rows.filter{it.workoutExerciseId==exercise.id};exerciseRows.forEach{row->val roundCount=exerciseRows.count{it.setId==row.setId};Text(buildString{append("第${row.setIndex}组");if(roundCount>1)append(" · 第${row.roundIndex}轮");append(" · ${row.setType} · ${row.performanceText(repsOnly)}");if(row.roundIndex==1)append(" · 组时间 ${row.groupTimeSeconds.groupTimeText()}");if(row.completed)append(" · 已完成")},style=MaterialTheme.typography.bodyMedium)}}}}},confirmButton={TextButton(onClose){Text("关闭")}},dismissButton={Row{TextButton(onSaveTemplate){Icon(Icons.Default.BookmarkAdd,null);Text("保存为模板")};TextButton(onModify){Icon(Icons.Default.Edit,null);Text("修改")}}})
+    LaunchedEffect(workout.id){
+        val moves=dao.workoutExercisesOnce(workout.id)
+        val records=moves.chunked(400).flatMap{chunk->dao.setsForExercisesOnce(chunk.map{it.id})}
+        val rounds=records.chunked(400).flatMap{chunk->dao.roundsForSets(chunk.map{it.id})}
+        exercises=moves
+        sets=records
+        rows=TrainingRecordRows.build(listOf(workout),moves,records,rounds)
+    }
+    val context=LocalContext.current
+    val config by remember{SettingsRepository(context.applicationContext).settings}.collectAsStateWithLifecycle(UserSettings())
+    val scope=rememberCoroutineScope()
+    WorkoutHistoryPanel(workout,exercises,sets,rows,onClose,onSaveTemplate,onModify,config.weightUnit){
+        scope.launch{com.fitlog.offline.ui.copyReport(context,dao.sessionFact(workout).summary(config))}
+    }
+
 }
 
 @Composable private fun LookupOptionsDialog(dao:FitLogDao,type:String,title:String,onClose:()->Unit){
@@ -642,4 +398,12 @@ private data class SupersetInputDraft(val weight:String,val reps:String)
 @Composable private fun TemplateExerciseDefaultsDialog(initial:TrainingTemplateExerciseEntity,onClose:()->Unit,onSave:(TrainingTemplateExerciseEntity)->Unit){
     var sets by remember(initial.id){mutableStateOf(initial.defaultSets.toString())};var weight by remember(initial.id){mutableStateOf(initial.defaultWeightKg?.toString()?:"")};var reps by remember(initial.id){mutableStateOf(initial.defaultReps?.toString()?:"")};var notes by remember(initial.id){mutableStateOf(initial.notes)}
     AlertDialog(onDismissRequest=onClose,title={Text(initial.exerciseNameSnapshot)},text={Column{OutlinedTextField(sets,{sets=it.filter(Char::isDigit)},label={Text("默认组数 1–20")},modifier=Modifier.fillMaxWidth());OutlinedTextField(weight,{weight=it.filter{c->c.isDigit()||c=='.'}},label={Text("默认重量 kg")},modifier=Modifier.fillMaxWidth());OutlinedTextField(reps,{reps=it.filter(Char::isDigit)},label={Text("默认次数")},modifier=Modifier.fillMaxWidth());OutlinedTextField(notes,{notes=it},label={Text("动作备注")},modifier=Modifier.fillMaxWidth())}},confirmButton={TextButton({val count=sets.toIntOrNull();if(count!=null&&count in 1..20)onSave(initial.copy(defaultSets=count,defaultWeightKg=weight.toDoubleOrNull()?.takeIf{it in 0.0..2000.0},defaultReps=reps.toIntOrNull()?.takeIf{it in 0..1000},defaultRir=null,notes=notes.trim()))},enabled=sets.toIntOrNull() in 1..20){Text("保存")}},dismissButton={TextButton(onClose){Text("取消")}})
+}
+
+@Composable private fun ActionMenuRow(label:String,icon:androidx.compose.ui.graphics.vector.ImageVector,enabled:Boolean=true,destructive:Boolean=false,onClick:()->Unit){
+    Surface(onClick=onClick,enabled=enabled,shape=MaterialTheme.shapes.small,color=if(destructive)MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,contentColor=if(destructive)MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)){
+        Row(Modifier.padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            Icon(icon,null,Modifier.size(20.dp));Text(label,Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge);Icon(Icons.Default.ChevronRight,null,Modifier.size(20.dp))
+        }
+    }
 }

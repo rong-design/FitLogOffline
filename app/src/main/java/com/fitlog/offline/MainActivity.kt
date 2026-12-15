@@ -3,7 +3,10 @@ package com.fitlog.offline
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,17 +31,25 @@ import com.fitlog.offline.feature.training.TrainingFeature
 import com.fitlog.offline.settings.SettingsRepository
 import com.fitlog.offline.settings.UserSettings
 
-class MainActivity:ComponentActivity(){override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);val app=application as FitLogApplication;setContent{FitLogRoot(app)}}}
+class MainActivity:ComponentActivity(){
+    internal var openTrainingRequest by mutableIntStateOf(0)
+    override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);if(intent?.action=="com.fitlog.offline.OPEN_TRAINING")openTrainingRequest++;val app=application as FitLogApplication;setContent{FitLogRoot(app)}}
+    override fun onNewIntent(intent:android.content.Intent){super.onNewIntent(intent);setIntent(intent);if(intent.action=="com.fitlog.offline.OPEN_TRAINING")openTrainingRequest++}
+}
 
 private enum class Tab(val label:String){HOME("首页"),TRAINING("训练"),FOOD("饮食"),BODY("身体"),ANALYTICS("分析"),SETTINGS("设置")}
 
 @Composable private fun FitLogRoot(app:FitLogApplication){
-    val seed by app.seedState.collectAsStateWithLifecycle();val settingsRepo=remember{SettingsRepository(app)};val settings by settingsRepo.settings.collectAsStateWithLifecycle(UserSettings());val context=LocalContext.current;val systemDark=androidx.compose.foundation.isSystemInDarkTheme();val dark=when(settings.theme){"浅色"->false;"跟随系统"->systemDark;else->true};val colors=if(settings.dynamicColor&&Build.VERSION.SDK_INT>=31){if(dark)dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)}else if(dark)darkColorScheme(primary=Color(0xFFB7F397),secondary=Color(0xFF9ED1A0),surface=Color(0xFF111511))else lightColorScheme(primary=Color(0xFF326B35),secondary=Color(0xFF4F6350))
-    MaterialTheme(colorScheme=colors){when(val s=seed){SeedState.Loading->Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator();Text("正在初始化离线数据…",Modifier.padding(16.dp))}};is SeedState.Error->Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(s.message,color=MaterialTheme.colorScheme.error)};SeedState.Ready->AppScaffold(app)}}
+    val seed by app.seedState.collectAsStateWithLifecycle()
+    val settings by remember{SettingsRepository(app).settings}.collectAsStateWithLifecycle(UserSettings())
+    com.fitlog.offline.ui.FitLogTheme(settings){when(val s=seed){SeedState.Loading->Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator();Text("正在初始化离线数据…",Modifier.padding(16.dp))}};is SeedState.Error->Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){Text(s.message,color=MaterialTheme.colorScheme.error)};SeedState.Ready->AppScaffold(app)}}
 }
 
 @Composable private fun AppScaffold(app:FitLogApplication){
-    var tab by remember{mutableStateOf(Tab.HOME)};var returnTab by remember{mutableStateOf(Tab.HOME)}
+    var tab by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(Tab.HOME)};var returnTab by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(Tab.HOME)}
+    val activity=LocalActivity.current as? MainActivity
+    LaunchedEffect(activity?.openTrainingRequest){if((activity?.openTrainingRequest?:0)>0)tab=Tab.TRAINING}
+    val pageState=androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     fun openSettings(){returnTab=if(tab==Tab.SETTINGS)Tab.HOME else tab;tab=Tab.SETTINGS}
-    Scaffold(bottomBar={if(tab!=Tab.SETTINGS)NavigationBar{listOf(Tab.HOME,Tab.TRAINING,Tab.FOOD,Tab.BODY,Tab.ANALYTICS).forEach{t->NavigationBarItem(selected=tab==t,onClick={tab=t},icon={Icon(when(t){Tab.HOME->Icons.Default.Home;Tab.TRAINING->Icons.Default.FitnessCenter;Tab.FOOD->Icons.Default.Restaurant;Tab.BODY->Icons.Default.MonitorWeight;Tab.ANALYTICS->Icons.AutoMirrored.Filled.ShowChart;else->Icons.Default.Home},t.label)},label={Text(t.label)})}}}){padding->Box(Modifier.padding(padding)){when(tab){Tab.HOME->DashboardFeature(app,{tab=Tab.TRAINING},{tab=Tab.FOOD},{tab=Tab.BODY},::openSettings);Tab.TRAINING->TrainingFeature(app);Tab.FOOD->NutritionFeature(app);Tab.BODY->BodyFeature(app);Tab.ANALYTICS->AnalyticsFeature(app,::openSettings);Tab.SETTINGS->SettingsFeature(app){tab=returnTab}}}}
+    Scaffold(bottomBar={NavigationBar{listOf(Tab.HOME,Tab.TRAINING,Tab.FOOD,Tab.BODY,Tab.ANALYTICS).forEach{t->NavigationBarItem(selected=(if(tab==Tab.SETTINGS)returnTab else tab)==t,onClick={tab=t},icon={Icon(when(t){Tab.HOME->Icons.Default.Home;Tab.TRAINING->Icons.Default.FitnessCenter;Tab.FOOD->Icons.Default.Restaurant;Tab.BODY->Icons.Default.MonitorWeight;Tab.ANALYTICS->Icons.AutoMirrored.Filled.ShowChart;else->Icons.Default.Home},t.label)},label={Text(t.label)})}}}){padding->Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).testTag("page-viewport")){val page:@Composable ()->Unit={when(tab){Tab.HOME->DashboardFeature(app,{tab=Tab.TRAINING},{tab=Tab.FOOD},{tab=Tab.BODY},::openSettings);Tab.TRAINING->TrainingFeature(app);Tab.FOOD->NutritionFeature(app);Tab.BODY->BodyFeature(app);Tab.ANALYTICS->AnalyticsFeature(app,::openSettings);Tab.SETTINGS->SettingsFeature(app){tab=returnTab}}};if(tab==Tab.BODY)page()else pageState.SaveableStateProvider(tab.name){page()}}}
 }
