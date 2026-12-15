@@ -1,6 +1,7 @@
 package com.fitlog.offline.export
 
 import com.fitlog.offline.data.*
+import androidx.room.withTransaction
 import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
@@ -32,21 +33,22 @@ object XlsxWriter {
     private fun xml(s:String)=s.filter{it=='\t'||it=='\n'||it=='\r'||it.code>=32}.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;")
 }
 
-class ExportManager(private val dao:FitLogDao) {
+class ExportManager(private val dao:FitLogDao,private val db:FitLogDatabase?=null) {
     companion object {
         val SHEET_NAMES=listOf("每日综合","饮食汇总","饮食明细","训练汇总","训练动作","训练组明细","多轮组明细","身体数据","恢复数据","动作数据库","食材数据库","训练模板","训练模板动作","饮食模板","饮食模板食材","分类选项","进度照片","训练统计缓存","营养统计缓存")
     }
-    suspend fun sheets(from:Long=Long.MIN_VALUE,to:Long=Long.MAX_VALUE):List<Sheet>{
+    suspend fun sheets(from:Long=Long.MIN_VALUE,to:Long=Long.MAX_VALUE):List<Sheet> = if(db==null)readSheets(from,to)else db.withTransaction{readSheets(from,to)}
+    private suspend fun readSheets(from:Long,to:Long):List<Sheet>{
         val foods=dao.allFoodEntries(from,to)
         val workouts=dao.allWorkouts(from,to)
         val body=dao.allBodyRecords(from,to)
         val recovery=dao.allRecoveryRecords(from,to)
         val workoutIds=workouts.map{it.id}.toSet()
-        val wes=dao.allWorkoutExercises().filter{it.workoutId in workoutIds}
+        val wes=workoutIds.chunked(500).flatMap{dao.workoutExercisesForWorkouts(it)}
         val weIds=wes.map{it.id}.toSet()
-        val sets=dao.allSets().filter{it.workoutExerciseId in weIds}
+        val sets=weIds.chunked(500).flatMap{dao.setsForExercisesOnce(it)}
         val setIds=sets.map{it.id}.toSet()
-        val rounds=dao.allSetRounds().filter{it.trainingSetId in setIds}
+        val rounds=setIds.chunked(500).flatMap{dao.roundsForSets(it)}
         val trainingRows=TrainingRecordRows.build(workouts,wes,sets,rounds)
         val trainingTemplates=dao.trainingTemplatesOnce()
         val trainingTemplateItems=trainingTemplates.flatMap{dao.trainingTemplateExercises(it.id)}
@@ -59,7 +61,7 @@ class ExportManager(private val dao:FitLogDao) {
             Sheet("饮食汇总",listOf("日期","能量kJ","蛋白质g","碳水g","脂肪g","纤维g","钠mg"),foods.groupBy{it.dateEpochDay}.map{(d,x)->listOf(LocalDate.ofEpochDay(d).toString(),UnitConversions.energyFromKcal(x.sumOf{it.actualKcal},"kJ"),x.sumOf{it.actualProtein},x.sumOf{it.actualCarbs},x.sumOf{it.actualFat},x.sumOf{it.actualFiber},x.mapNotNull{it.actualSodium}.takeIf{it.isNotEmpty()}?.sum())}),
             Sheet("饮食明细",listOf("ID","日期","餐次","食材ID","食材名称快照","生熟快照","重量","单位","每100g能量kJ","每100g蛋白质","每100g碳水","每100g脂肪","每100g纤维","每100g钠mg","实际能量kJ","实际蛋白质","实际碳水","实际脂肪","实际纤维","实际钠mg","备注","排序","创建时间","更新时间"),foods.map{listOf(it.id,LocalDate.ofEpochDay(it.dateEpochDay).toString(),it.meal,it.foodId,it.foodNameSnapshot,it.stateSnapshot,it.grams,it.unit,UnitConversions.energyFromKcal(it.kcal100Snapshot,"kJ"),it.protein100Snapshot,it.carbs100Snapshot,it.fat100Snapshot,it.fiber100Snapshot,it.sodium100Snapshot,UnitConversions.energyFromKcal(it.actualKcal,"kJ"),it.actualProtein,it.actualCarbs,it.actualFat,it.actualFiber,it.actualSodium,it.notes,it.sortIndex,it.createdAt,it.updatedAt)}),
             Sheet("训练汇总",listOf("ID","日期","开始时间","结束时间","时长秒","训练部位","名称","备注","准备度","完成","编辑中"),workouts.map{listOf(it.id,LocalDate.ofEpochDay(it.dateEpochDay).toString(),it.startedAt,it.endedAt,it.durationSeconds,it.bodyParts,it.name,it.notes,it.readiness,it.completed,it.editing)}),
-            Sheet("训练动作",listOf("ID","训练ID","动作ID","动作顺序","动作名称快照","肌群快照","记录类型快照","超级组标识"),wes.map{listOf(it.id,it.workoutId,it.exerciseId,it.orderIndex,it.exerciseNameSnapshot,it.muscleSnapshot,it.recordTypeSnapshot,it.supersetGroupId)}),
+            Sheet("训练动作",listOf("ID","训练ID","动作ID","动作顺序","动作名称快照","肌群快照","记录类型快照","超级组标识","自重快照","负重快照","每侧重量快照"),wes.map{listOf(it.id,it.workoutId,it.exerciseId,it.orderIndex,it.exerciseNameSnapshot,it.muscleSnapshot,it.recordTypeSnapshot,it.supersetGroupId,it.bodyweightSnapshot,it.weightedSnapshot,it.perSideSnapshot)}),
             Sheet(
                 "训练组明细",
                 listOf("训练ID","训练日期","动作名称","动作顺序","训练动作ID","训练组ID","组序号","组类型","轮次序号","轮次ID","重量kg","次数","组时间秒","备注","超级组标识","完成"),

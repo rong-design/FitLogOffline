@@ -23,7 +23,8 @@ data class TrainingRecordRow(
     val notes:String,
     val supersetGroupId:String?,
     val perSideWeight:Boolean,
-    val completed:Boolean
+    val completed:Boolean,
+    val left:Int?=null,val right:Int?=null,val extra:Boolean=false
 )
 
 object TrainingRecordRows {
@@ -39,7 +40,7 @@ object TrainingRecordRows {
         return sets.mapNotNull{set->
             val exercise=exercisesById[set.workoutExerciseId]?:return@mapNotNull null
             val workout=workoutsById[exercise.workoutId]?:return@mapNotNull null
-            val setRounds=roundsBySet[set.id].orEmpty().sortedBy{it.roundIndex}
+            val setRounds=roundsBySet[set.id].orEmpty().filter{set.usesRounds()}.sortedBy{it.roundIndex}
             if(setRounds.isEmpty())listOf(row(workout,exercise,set,null,1,set.weightKg,set.reps,set.groupTimeSeconds))
             else setRounds.map{round->
                 row(
@@ -76,12 +77,15 @@ object TrainingRecordRows {
         notes=set.notes,
         supersetGroupId=exercise.supersetGroupId,
         perSideWeight=set.perSideWeight,
-        completed=set.completed
+        completed=set.completed,left=set.leftReps.takeIf{round==null},right=set.rightReps.takeIf{round==null},extra=exercise.weightedSnapshot==true
     )
 }
 
-fun TrainingRecordRow.performanceText(repsOnly:Boolean):String =
-    if(repsOnly) "${reps?.toString()?:"未记录"}次"
-    else "${if(perSideWeight)"单侧 " else ""}${weightKg?.let{UnitConversions.oneDecimal(it)}?.toString()?:"未记录"}kg × ${reps?.toString()?:"未记录"}次"
-
+fun TrainingSetEntity.usesRounds()=setType in listOf("递增组","递减组","超级组")
+fun TrainingRecordRow.performanceText(repsOnly:Boolean,unit:String="kg"):String {
+    val count=if(left!=null||right!=null)"左 ${left?:"—"} / 右 ${right?:"—"}次" else "${reps?.toString()?:"未记录"}次"
+    if(repsOnly)return count
+    val value=weightKg?.let{java.math.BigDecimal.valueOf(UnitConversions.weightFromKg(it,unit)).setScale(2,java.math.RoundingMode.HALF_UP).stripTrailingZeros().let{v->v.setScale(maxOf(1,v.scale())).toPlainString()}}?:"未记录"
+    return (if(perSideWeight)"单侧 "else if(extra)"额外负重 "else "")+"$value$unit × $count"
+}
 fun Int?.groupTimeText():String=this?.let{"${it}秒"}?:"未记录"

@@ -1,9 +1,21 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     kotlin("plugin.serialization") version "2.0.21"
+}
+
+// Only the destination ID is a build input. Credentials are supplied on the device.
+val sheetId = providers.gradleProperty("fitlog.sheetsId").orNull ?: Properties().run {
+    val local = rootProject.file("local.properties")
+    if (local.isFile) local.inputStream().use { load(it) }
+    getProperty("fitlog.sheetsId", "")
+}
+require(sheetId.isEmpty() || sheetId.matches(Regex("[A-Za-z0-9_-]{20,200}"))) {
+    "fitlog.sheetsId 应填写表格 ID"
 }
 
 android {
@@ -13,8 +25,9 @@ android {
         applicationId = "com.fitlog.offline"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.66"
+        buildConfigField("String", "FITLOG_SHEETS_ID", "\"$sheetId\"")
+        versionCode = 17
+        versionName = "2.1.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
@@ -28,6 +41,8 @@ android {
 }
 
 dependencies {
+    implementation(libs.okhttp)
+    implementation(libs.androidx.exif)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime)

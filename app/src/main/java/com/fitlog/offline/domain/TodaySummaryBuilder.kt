@@ -65,7 +65,7 @@ object TodaySummaryBuilder {
         analysis?.let {
             appendLine()
             appendLine("分析数据（已在设置中开启）")
-            appendLine("  训练：${it.trainingDurationMinutes} 分钟｜${it.workingSets} 个有效组｜训练量 ${it.volume}")
+            appendLine("  训练：${it.trainingDurationMinutes} 分钟｜${it.workingSets} 个正式组｜训练量 ${it.volume}")
             appendLine("  饮食：${it.nutrition}")
         }
     }.trimEnd()

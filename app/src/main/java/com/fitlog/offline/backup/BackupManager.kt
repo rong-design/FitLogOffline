@@ -1,6 +1,7 @@
 package com.fitlog.offline.backup
 
 import android.annotation.SuppressLint
+import androidx.room.withTransaction
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
@@ -8,6 +9,9 @@ import android.os.storage.StorageManager
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.fitlog.offline.BuildConfig
 import com.fitlog.offline.data.FitLogDatabase
+import com.fitlog.offline.data.DatabaseSnapshots
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.fitlog.offline.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,7 +36,9 @@ data class BackupInfo(
     val foodEntries: Int = 0,
     val bodyRecords: Int = 0,
     val includesPhotos: Boolean = false,
-    val recordCounts: Map<String, Int> = emptyMap()
+    val recordCounts: Map<String, Int> = emptyMap(),
+    val repairedTrainingTemplates:Int=0,
+    val repairedMealTemplates:Int=0
 )
 
 class BackupManager(
@@ -42,8 +48,9 @@ class BackupManager(
     private val databaseName: String = "fitlog.db"
 ) {
     companion object {
-        const val CURRENT_FORMAT_VERSION = 2
-        const val CURRENT_SCHEMA_VERSION = 7
+        private val operation=Mutex()
+        const val CURRENT_FORMAT_VERSION = 3
+        const val CURRENT_SCHEMA_VERSION = 9
 
         val DATA_TABLES = listOf(
             "exercises",
@@ -62,20 +69,34 @@ class BackupManager(
             "progress_photos",
             "lookup_options",
             "daily_training_summaries",
-            "daily_nutrition_summaries"
+            "daily_nutrition_summaries",
+            "seed_markers",
+            "workout_runtime_state"
         )
     }
 
-    suspend fun create(uri: Uri): BackupInfo = withContext(Dispatchers.IO) {
-        context.contentResolver.openOutputStream(uri, "w")!!.use { writeBackup(it) }
-        verify(uri)
-    }
+    suspend fun create(uri: Uri): BackupInfo = withContext(Dispatchers.IO) { operation.withLock {
+        val temp=File(context.cacheDir,"backup-${java.util.UUID.randomUUID()}.partial")
+        try {
+            temp.outputStream().use{writeBackup(it)}
+            val info=temp.inputStream().use{verifyStream(it)}
+            context.contentResolver.openOutputStream(uri,"w")!!.use{out->temp.inputStream().use{it.copyTo(out)}}
+            context.contentResolver.openInputStream(uri)!!.use{verifyStream(it)}
+            info
+        }finally{temp.delete()}
+    }}
 
-    suspend fun create(file: File): BackupInfo = withContext(Dispatchers.IO) {
-        file.parentFile?.mkdirs()
-        file.outputStream().use { writeBackup(it) }
-        file.inputStream().use { verifyStream(it) }
-    }
+    suspend fun create(file: File): BackupInfo = withContext(Dispatchers.IO) { operation.withLock {
+        file.parentFile?.mkdirs();require(!file.exists()){"备份文件已存在"}
+        val temp=File(file.parentFile,"${file.name}.${java.util.UUID.randomUUID()}.partial")
+        try {
+            temp.outputStream().use{writeBackup(it)}
+            val info=temp.inputStream().use{verifyStream(it)}
+            java.io.FileOutputStream(temp,true).use{it.fd.sync()}
+            check(temp.renameTo(file)){"备份转正失败"}
+            info
+        }finally{temp.delete()}
+    }}
 
     suspend fun verify(uri: Uri): BackupInfo = withContext(Dispatchers.IO) {
         context.contentResolver.openInputStream(uri)!!.use { verifyStream(it) }
@@ -86,70 +107,44 @@ class BackupManager(
     }
 
     private suspend fun writeBackup(output: OutputStream): BackupInfo {
-        val sqlite = db.openHelper.writableDatabase
-        sqlite.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-        val schemaVersion = userVersion(sqlite)
-        require(schemaVersion == CURRENT_SCHEMA_VERSION) {
-            "当前数据库版本异常：$schemaVersion"
-        }
-
-        val payload = linkedMapOf<String, ByteArray>()
-        val dbFile = context.getDatabasePath(databaseName)
-        payload["database/fitlog.db"] = dbFile.readBytes()
-        payload["preferences/settings.json"] = settings.snapshot()
-        db.dao().allPhotos().forEach { photo ->
-            val photoFile = File(photo.localPath)
-            require(photoFile.isFile) { "进度照片文件缺失：${photoFile.name}" }
-            val archivePath = "media/progress_photos/${photoFile.name}"
-            require(!payload.containsKey(archivePath)) { "进度照片文件名重复：${photoFile.name}" }
-            payload[archivePath] = photoFile.readBytes()
-        }
-
-        val now = System.currentTimeMillis()
-        val recordCounts = DATA_TABLES.associateWith { count(sqlite, it) }
-        val checks = payload.mapValues { sha(it.value) }
-        val includesPhotos = payload.keys.any { it.startsWith("media/") }
-        val countsJson = JSONObject().apply {
-            recordCounts.forEach { (table, value) -> put(table, value) }
-        }
-        val manifest = JSONObject()
-            .put("formatVersion", CURRENT_FORMAT_VERSION)
-            .put("databaseSchemaVersion", schemaVersion)
-            .put("appVersion", BuildConfig.VERSION_NAME)
-            .put("createdAt", now)
-            .put("platform", "Android")
-            .put("fileCount", payload.size)
-            .put("includesPhotos", includesPhotos)
-            .put("checksumAlgorithm", "SHA-256")
-            .put("recordCounts", countsJson)
-            .toString(2)
-
-        ZipOutputStream(BufferedOutputStream(output)).use { zip ->
-            fun add(name: String, bytes: ByteArray) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(bytes)
-                zip.closeEntry()
+        val stage=createStage("snapshot")
+        try {
+            val snapshot=File(stage,"database/fitlog.db")
+            val capture=settings.coordinateSnapshot {db.withTransaction {
+            DatabaseSnapshots.create(db,snapshot)
+            val payload=linkedMapOf("database/fitlog.db" to snapshot)
+            val preferences=File(stage,"preferences/settings.json").apply{parentFile!!.mkdirs();writeBytes(settings.snapshot())}
+            payload["preferences/settings.json"]=preferences
+            val recordCounts:Map<String,Int>
+            SQLiteDatabase.openDatabase(snapshot.path,null,SQLiteDatabase.OPEN_READONLY).use{sqlite->
+                require(userVersion(sqlite)==CURRENT_SCHEMA_VERSION){"当前数据库版本异常"}
+                recordCounts=DATA_TABLES.associateWith{count(sqlite,it)}
+                sqlite.rawQuery("SELECT localPath FROM progress_photos",null).use{cursor->while(cursor.moveToNext()){
+                    val photo=File(cursor.getString(0));require(photo.isFile){"进度照片文件缺失：${photo.name}"}
+                    val name="media/progress_photos/${photo.name}"
+                    require(name !in payload){"进度照片文件名重复：${photo.name}"}
+                    val copy=File(stage,name);copy.parentFile!!.mkdirs();photo.copyTo(copy)
+                    payload[name]=copy
+                }}
             }
-            add("manifest.json", manifest.toByteArray())
-            payload.forEach { (name, bytes) -> add(name, bytes) }
-            add(
-                "checksums.sha256",
-                checks.entries.joinToString("\n", postfix = "\n") { "${it.value}  ${it.key}" }.toByteArray()
-            )
-            add(
-                "README.txt",
-                "训练·饮食完整本地备份。包含数据库全部表、设置与进度照片；恢复前会验证 SHA-256、数据库版本、完整性和逐表记录数。".toByteArray()
-            )
-        }
-        return backupInfo(
-            CURRENT_FORMAT_VERSION,
-            schemaVersion,
-            now,
-            payload.size,
-            checks.getValue("database/fitlog.db"),
-            includesPhotos,
-            recordCounts
-        )
+                payload to recordCounts
+            }}
+            val (payload,recordCounts)=capture
+            val now=System.currentTimeMillis();val checks=payload.mapValues{sha(it.value)}
+            val includesPhotos=recordCounts.getValue("progress_photos")>0
+            val manifest=JSONObject().put("formatVersion",CURRENT_FORMAT_VERSION).put("databaseSchemaVersion",CURRENT_SCHEMA_VERSION)
+                .put("appVersion",BuildConfig.VERSION_NAME).put("createdAt",now).put("platform","Android")
+                .put("fileCount",payload.size).put("includesPhotos",includesPhotos).put("checksumAlgorithm","SHA-256")
+                .put("recordCounts",JSONObject().apply{recordCounts.forEach{(key,value)->put(key,value)}})
+            ZipOutputStream(BufferedOutputStream(output)).use{zip->
+                fun text(name:String,value:String){zip.putNextEntry(ZipEntry(name));zip.write(value.toByteArray());zip.closeEntry()}
+                text("manifest.json",manifest.toString(2))
+                payload.forEach{(name,file)->zip.putNextEntry(ZipEntry(name));file.inputStream().use{it.copyTo(zip)};zip.closeEntry()}
+                text("checksums.sha256",checks.entries.joinToString("\n",postfix="\n"){"${it.value}  ${it.key}"})
+                text("README.txt","训练·饮食本地备份 v3。包含一致性数据库快照、设置与照片；兼容读取 v1/v2。")
+            }
+            return backupInfo(CURRENT_FORMAT_VERSION,CURRENT_SCHEMA_VERSION,now,payload.size,checks.getValue("database/fitlog.db"),includesPhotos,recordCounts)
+        }finally{stage.deleteRecursively()}
     }
 
     private fun verifyStream(input: InputStream): BackupInfo {
@@ -163,6 +158,7 @@ class BackupManager(
     }
 
     private fun extract(input: InputStream, stage: File) {
+        val seen=mutableSetOf<String>()
         ZipInputStream(BufferedInputStream(input)).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
@@ -170,6 +166,7 @@ class BackupManager(
                 require(target.path.startsWith(stage.canonicalPath + File.separator)) {
                     "非法备份路径"
                 }
+                require(seen.add(target.path)){"备份包含重复路径"}
                 if (entry.isDirectory) {
                     target.mkdirs()
                 } else {
@@ -201,7 +198,7 @@ class BackupManager(
             require(file.isFile && file.path.startsWith(stage.canonicalPath + File.separator)) {
                 "备份数据文件缺失：${parts[1]}"
             }
-            require(sha(file.readBytes()) == parts[0]) { "校验失败：${parts[1]}" }
+            require(sha(file) == parts[0]) { "校验失败：${parts[1]}" }
             checkedFiles[parts[1]] = parts[0]
         }
         require(checkedFiles.size == manifest.getInt("fileCount")) { "备份数据文件数量不一致" }
@@ -220,6 +217,7 @@ class BackupManager(
                     "数据库完整性检查失败"
                 }
             }
+
             actualSchema = userVersion(sqlite)
             require(actualSchema in 1..CURRENT_SCHEMA_VERSION) {
                 "不支持的数据库版本：$actualSchema"
@@ -235,7 +233,7 @@ class BackupManager(
         if (formatVersion >= 2) {
             require(declaredSchema == actualSchema) { "数据库版本与备份清单不一致" }
             val declaredCounts = manifest.getJSONObject("recordCounts")
-            DATA_TABLES.forEach { table ->
+            DATA_TABLES.filter { formatVersion >= 3 || it !in setOf("seed_markers","workout_runtime_state") }.forEach { table ->
                 require(declaredCounts.has(table)) { "备份清单缺少表：$table" }
                 require(declaredCounts.getInt(table) == actualCounts.getValue(table)) {
                     "记录数校验失败：$table"
@@ -246,6 +244,25 @@ class BackupManager(
             require(archivedPhotos == expectedPhotos) { "进度照片文件与数据库记录不一致" }
         }
 
+        val repairs=SQLiteDatabase.openDatabase(dbFile.path,null,SQLiteDatabase.OPEN_READWRITE).use{sql->
+            val missing=linkedMapOf("training_templates" to linkedSetOf<Long>(),"meal_templates" to linkedSetOf<Long>())
+            sql.rawQuery("PRAGMA foreign_key_check",null).use{cursor->while(cursor.moveToNext()){
+                val child=cursor.getString(0);val rowId=cursor.getLong(1);val parent=cursor.getString(2)
+                require(actualSchema<=7 && ((child=="training_template_exercises"&&parent=="training_templates")||(child=="meal_template_items"&&parent=="meal_templates"))){"数据库关联完整性检查失败：$child #$rowId → $parent"}
+                sql.rawQuery("SELECT templateId FROM $child WHERE rowid=?",arrayOf(rowId.toString())).use{r->check(r.moveToFirst());missing.getValue(parent).add(r.getLong(0))}
+            }}
+            sql.beginTransaction()
+            try{
+                missing.forEach{(table,ids)->ids.forEach{id->
+                    val training=table=="training_templates"
+                    val values=android.content.ContentValues().apply{put("id",id);put("name",(if(training)"恢复的训练模板" else "恢复的饮食模板")+" #$id");put("payload","");put("notes","旧版备份中父记录缺失，已保留明细并标记删除");put("builtIn",0);put("deleted",1);if(training)put("bodyParts","")}
+                    sql.insertOrThrow(table,null,values)
+                }}
+                sql.rawQuery("PRAGMA foreign_key_check",null).use{check(!it.moveToFirst()){"修复后关联检查失败"}}
+                sql.setTransactionSuccessful()
+            }finally{sql.endTransaction()}
+            missing.getValue("training_templates").size to missing.getValue("meal_templates").size
+        }
         val effectiveCounts = if (formatVersion >= 2) actualCounts else {
             val legacy = manifest.optJSONObject("recordCounts") ?: JSONObject()
             actualCounts + mapOf(
@@ -259,57 +276,57 @@ class BackupManager(
             actualSchema,
             manifest.getLong("createdAt"),
             manifest.getInt("fileCount"),
-            sha(dbFile.readBytes()),
+            sha(dbFile),
             manifest.optBoolean("includesPhotos"),
             effectiveCounts
-        )
+        ).copy(repairedTrainingTemplates=repairs.first,repairedMealTemplates=repairs.second)
     }
 
     suspend fun restore(uri: Uri): BackupInfo = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)!!.use { restoreStream(it) }
+        operation.withLock{context.contentResolver.openInputStream(uri)!!.use { restoreStream(it) }}
     }
 
     suspend fun restore(file: File): BackupInfo = withContext(Dispatchers.IO) {
-        file.inputStream().use { restoreStream(it) }
+        operation.withLock{file.inputStream().use { restoreStream(it) }}
     }
 
     private suspend fun restoreStream(input: InputStream): BackupInfo {
         val stage = createStage("restore")
-        val rollback = createStage("rollback")
+        val journal=RestoreJournal(context,settings,databaseName)
         return try {
-            extract(input, stage)
-            val info = validateStage(stage)
-            val stagedDb = File(stage, "database/fitlog.db")
-            require(availableBytes() > stagedDb.length() * 3) { "可用存储空间不足" }
-            val targetDb = context.getDatabasePath(databaseName)
-            db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-            targetDb.copyTo(File(rollback, "fitlog.db"), true)
-            File(rollback, "settings.json").writeBytes(settings.snapshot())
-            copyDirectory(File(context.filesDir, "progress_photos"), File(rollback, "photos"))
+            extract(input,stage)
+            val info=validateStage(stage)
+            val stagedDb=File(stage,"database/fitlog.db")
+            require(availableBytes()>stagedDb.length()*3){"可用存储空间不足"}
+            val candidateName="restore-validated-${java.util.UUID.randomUUID()}.db"
+            val candidate=context.getDatabasePath(candidateName)
+            stagedDb.copyTo(candidate,true)
+            try {
+                val migrated=androidx.room.Room.databaseBuilder(context,FitLogDatabase::class.java,candidateName)
+                    .addMigrations(com.fitlog.offline.data.Migrations.MIGRATION_1_2,com.fitlog.offline.data.Migrations.MIGRATION_2_3,com.fitlog.offline.data.Migrations.MIGRATION_3_4,com.fitlog.offline.data.Migrations.MIGRATION_4_5,com.fitlog.offline.data.Migrations.MIGRATION_5_6,com.fitlog.offline.data.Migrations.MIGRATION_6_7,com.fitlog.offline.data.Migrations.MIGRATION_7_8,com.fitlog.offline.data.Migrations.MIGRATION_8_9)
+                    .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE).build()
+                try{
+                    // Untrusted archives must never arm a local network connection.
+                    migrated.openHelper.writableDatabase.execSQL("DELETE FROM sheets_link")
+                    migrated.openHelper.writableDatabase.execSQL("DELETE FROM sheets_versions")
+                    migrated.openHelper.writableDatabase.query("PRAGMA foreign_key_check").use{check(!it.moveToFirst()){"恢复后的关联检查失败"}}}finally{migrated.close()}
+                candidate.copyTo(stagedDb,true)
+            }finally{context.deleteDatabase(candidateName)}
+            journal.prepare(db)
+            val target=context.getDatabasePath(databaseName)
             db.close()
             try {
-                deleteSidecars(targetDb)
-                stagedDb.copyTo(targetDb, true)
-                relocatePhotoPaths(targetDb)
-                File(stage, "preferences/settings.json").takeIf { it.isFile }?.let {
-                    settings.restoreSnapshot(it.readBytes())
-                }
-                replaceDirectory(
-                    File(stage, "media/progress_photos"),
-                    File(context.filesDir, "progress_photos")
-                )
+                deleteSidecars(target);stagedDb.copyTo(target,true);relocatePhotoPaths(target)
+                File(stage,"preferences/settings.json").takeIf{it.isFile}?.let{settings.restoreSnapshot(it.readBytes())}
+                replaceDirectory(File(stage,"media/progress_photos"),File(context.filesDir,"progress_photos"))
+                java.io.FileOutputStream(target,true).use{it.fd.sync()}
+                journal.commit()
                 info
-            } catch (error: Throwable) {
-                deleteSidecars(targetDb)
-                File(rollback, "fitlog.db").copyTo(targetDb, true)
-                settings.restoreSnapshot(File(rollback, "settings.json").readBytes())
-                replaceDirectory(File(rollback, "photos"), File(context.filesDir, "progress_photos"))
+            }catch(error:Throwable){
+                try{journal.recover()}catch(rollback:Throwable){error.addSuppressed(rollback)}
                 throw error
             }
-        } finally {
-            stage.deleteRecursively()
-            rollback.deleteRecursively()
-        }
+        }finally{stage.deleteRecursively()}
     }
 
     private fun backupInfo(
@@ -411,7 +428,7 @@ class BackupManager(
     }
 
     private fun createStage(prefix: String) =
-        File(context.cacheDir, "$prefix-${System.currentTimeMillis()}-${Thread.currentThread().id}")
+        File(context.cacheDir, "$prefix-${java.util.UUID.randomUUID()}")
             .apply { mkdirs() }
 
     private fun copyDirectory(source: File, target: File) {
@@ -436,8 +453,9 @@ class BackupManager(
                 .getAllocatableBytes(StorageManager.UUID_DEFAULT)
         }.getOrNull()?.takeIf { it > 0 } ?: context.filesDir.usableSpace
 
-    private fun sha(bytes: ByteArray) =
-        MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString("") { "%02x".format(it) }
+    private fun sha(file:File):String {
+        val digest=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use{input->val buffer=ByteArray(65536);while(true){val read=input.read(buffer);if(read<0)break;digest.update(buffer,0,read)}}
+        return digest.digest().joinToString(""){"%02x".format(it)}
+    }
 }

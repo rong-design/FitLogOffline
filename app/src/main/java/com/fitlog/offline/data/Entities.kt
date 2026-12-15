@@ -37,13 +37,15 @@ data class WorkoutEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
 
 @Entity(tableName = "workout_exercises", foreignKeys = [ForeignKey(entity = WorkoutEntity::class, parentColumns = ["id"], childColumns = ["workoutId"], onDelete = ForeignKey.CASCADE)], indices = [Index("workoutId"), Index("exerciseId")])
 data class WorkoutExerciseEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val workoutId: Long, val exerciseId: String?, val orderIndex: Int,
-    val exerciseNameSnapshot: String, val muscleSnapshot: String, val recordTypeSnapshot: String, val supersetGroupId: String? = null)
+    val exerciseNameSnapshot: String, val muscleSnapshot: String, val recordTypeSnapshot: String, val supersetGroupId: String? = null,
+    val bodyweightSnapshot:Boolean? = null, val weightedSnapshot:Boolean? = null, val perSideSnapshot:Boolean? = null)
 
 @Entity(tableName = "training_sets", foreignKeys = [ForeignKey(entity = WorkoutExerciseEntity::class, parentColumns = ["id"], childColumns = ["workoutExerciseId"], onDelete = ForeignKey.CASCADE)], indices = [Index("workoutExerciseId")])
 data class TrainingSetEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val workoutExerciseId: Long, val setIndex: Int, val setType: String = "正式组",
     val weightKg: Double? = null, val reps: Int? = null, val leftReps: Int? = null, val rightReps: Int? = null, val rir: Double? = null, val rpe: Double? = null,
     val completed: Boolean = false, val perSideWeight: Boolean = false, val separateSides: Boolean = false, val belt: Boolean = false, val protectiveGear: Boolean = false,
-    val restSeconds: Int = 0, val groupTimeSeconds: Int? = null, val startedAt: Long? = null, val completedAt: Long? = null, val bodyweightSnapshotKg: Double? = null, val extraLoadKg: Double? = null, val assistanceKg: Double? = null, val notes: String = "")
+    val restSeconds: Int = 0, val groupTimeSeconds: Int? = null, val startedAt: Long? = null, val completedAt: Long? = null, val bodyweightSnapshotKg: Double? = null, val extraLoadKg: Double? = null, val assistanceKg: Double? = null, val notes: String = "",
+    val completionElapsedMillis:Long? = null, val completionBootId:Long? = null, val completionSequence:Long? = null)
 
 @Entity(
     tableName = "training_set_rounds",
@@ -115,3 +117,14 @@ data class DailyTrainingSummaryEntity(@PrimaryKey val dateEpochDay:Long,val work
 
 @Entity(tableName = "daily_nutrition_summaries")
 data class DailyNutritionSummaryEntity(@PrimaryKey val dateEpochDay:Long,val kcal:Double,val protein:Double,val carbs:Double,val fat:Double,val fiber:Double,val sodium:Double?,val updatedAt:Long=System.currentTimeMillis())
+
+@Entity(tableName="workout_runtime_state", foreignKeys=[ForeignKey(entity=WorkoutEntity::class,parentColumns=["id"],childColumns=["workoutId"],onDelete=ForeignKey.CASCADE)])
+data class WorkoutRuntimeEntity(
+    @PrimaryKey val workoutId:Long,
+    val selectedUnitKey:String?=null,
+    val activeSetId:Long?=null,
+    val anchorSetId:Long?=null,
+    val anchorWallMillis:Long?=null,
+    val anchorElapsedMillis:Long?=null,
+    val anchorBootId:Long?=null
+)
